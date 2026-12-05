@@ -209,6 +209,7 @@ func reset() -> void:
 	set_test_physics(test_mass, test_thrust)
 	set_test_damage(player_damage, enemy_damage)
 	notice = "Получен сигнал бедствия со станции «Каскад»."
+	deck.allow_empty_crew = in_arena
 	deck.reset(true)
 	deck.reactor_multiplier = 1.0
 	body.turn_scale = PLAYER_TURN_SCALE

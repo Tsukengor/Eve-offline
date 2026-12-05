@@ -23,6 +23,7 @@ func _run() -> void:
 	_sim = deck.get_node("Simulation")
 	_check(paused, "The deck starts in tactical pause")
 	_test_layout_connectivity()
+	_test_rescue_hatches(deck)
 	_check(_sim.load_layout(CORRIDOR_LAYOUT, false).is_empty(), "Load the corridor traffic fixture")
 	await _test_pause()
 	_test_unrelated_door()
@@ -171,8 +172,34 @@ func _test_layout_connectivity() -> void:
 	for edge in _sim.doors:
 		var a := Vector2i(edge.x, edge.y)
 		var b := Vector2i(edge.z, edge.w)
-		_check(a.distance_squared_to(b) == 1 and _sim.hull.room_at.has(a) and _sim.hull.room_at.has(b),
-			"Doors sit between floor tiles and do not occupy a cell")
+		var interior_count := int(_sim.hull.room_at.has(a)) + int(_sim.hull.room_at.has(b))
+		_check(a.distance_squared_to(b) == 1 and interior_count == (1 if edge in _sim.hatches else 2),
+			"Exterior doors connect floor to vacuum and interior doors connect two tiles")
+
+
+func _test_rescue_hatches(deck: DeckView) -> void:
+	var exits := [Vector4i(9, 5, 10, 5), Vector4i(8, 8, 8, 9)]
+	for edge: Vector4i in exits:
+		_sim.reset(true)
+		_check(edge in _sim.hatches, "The rescue ship has a manual exterior hatch at each exit")
+		if edge not in _sim.hatches:
+			continue
+		var inside := Vector2i(edge.x, edge.y)
+		var outside := Vector2i(edge.z, edge.w)
+		var handle := (deck._cell_center(inside) + deck._cell_center(outside)) * 0.5
+		_check(not _sim.doors[edge].automatic and _sim.doors[edge].openness == 0.0,
+			"The rescue hatches start closed")
+		deck._select_or_toggle(handle, false)
+		_tick(90)
+		_check(_sim.doors[edge].openness == 1.0 and _sim.hull.oxygen_at(inside) < 0.6
+			and _sim.hull.oxygen_at(_sim.bridge_tile) == 1.0 and _sim._path(inside, outside).is_empty(),
+			"The clicked hatch vents its room and leaves no path into space")
+		deck._select_or_toggle(handle, false)
+		_tick(25)
+		var oxygen := _sim.hull.oxygen_at(inside)
+		_tick(35)
+		_check(_sim.doors[edge].openness == 0.0 and _sim.hull.oxygen_at(inside) > oxygen,
+			"Closing the clicked hatch allows oxygen to recover")
 
 
 func _test_imported_layout() -> void:

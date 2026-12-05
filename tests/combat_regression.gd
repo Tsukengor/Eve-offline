@@ -37,11 +37,38 @@ func _test() -> void:
 	_check_fields_and_swarm()
 	_check_ship_effects()
 	_check_boarding_and_hacking()
+	_check_arena_crew_removal()
 	_game._toggle_arena()
 	_check(_game.voyage.weapon.kind == 0, "The rescue scenario retains its kinetic weapon")
 	if _failures == 0:
 		print("Combat regression checks passed.")
 	quit(_failures)
+
+
+func _check_arena_crew_removal() -> void:
+	_game._reset()
+	_game._navigate(Run.Mode.DECK)
+	var deck := _game.voyage.deck
+	var engineer := deck.crew[1]
+	var destination := engineer.cell + Vector2i.LEFT
+	deck.assign_order(1, destination, true)
+	deck._physics_process(TICK)
+	_check(engineer.landing == destination and deck._reserved(destination), "The removal fixture starts with a moving crew member")
+	_game.deck._select(1)
+	_game._remove_test_crew.pressed.emit()
+	_check(engineer not in deck.crew and not deck._reserved(destination), "Removing a moving crew member frees their path")
+	_game.deck._select(0)
+	_game._remove_test_crew.pressed.emit()
+	_check(not deck.helm_is_manned(), "Removing the pilot clears the helm")
+	for _index in deck.crew.size():
+		_game.deck._select(deck.crew.size() - 1)
+		_game._remove_test_crew.pressed.emit()
+	_game.voyage._advance_battle(TICK)
+	_check(deck.crew.is_empty() and _game.deck.selected_member() == null and _game._remove_test_crew.disabled
+		and _game.voyage.battle_result.is_empty(), "An empty test ship remains available for further trials")
+	_game._hire_test_crew.pressed.emit()
+	_check(deck.crew.size() == 1 and _game.deck.selected_member() == deck.crew.front(), "A new recruit can join the empty ship")
+	_game._reset()
 
 
 func _check_boarding_and_hacking() -> void:

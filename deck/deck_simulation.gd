@@ -191,6 +191,7 @@ var teleport_tile := INVALID_CELL
 var power := ShipPower.new()
 var simulation_speed := 1.0
 var module_cells: Array = MODULE_CELLS
+var allow_empty_crew := false
 var crew: Array[CrewMember] = []
 var boarders: Array[CrewMember] = []
 var passengers: Array[Passenger] = []
@@ -376,6 +377,15 @@ func hire_member(title: String, specialty: int) -> bool:
 	return true
 
 
+func remove_member(member: CrewMember) -> void:
+	if member not in crew:
+		return
+	crew.erase(member)
+	_release_crew_transits(member)
+	_replan_waiting_orders()
+	changed.emit()
+
+
 func _free_berth() -> Vector2i:
 	var nearest := INVALID_CELL
 	var distance := INF
@@ -534,7 +544,7 @@ func crew_alive() -> int:
 
 
 func disabled() -> bool:
-	return hull.integrity <= 0.0 or crew_alive() == 0
+	return hull.integrity <= 0.0 or (crew_alive() == 0 and not (allow_empty_crew and crew.is_empty()))
 
 
 func apply_hit(damage: float, breach_chance: float, crew_damage := 0.0,
@@ -1221,6 +1231,11 @@ func _hurt_crew(member: CrewMember, damage: float) -> bool:
 	member.cell = Vector2i(member.position.round())
 	member.landing = INVALID_CELL
 	member.squeeze = 0.0
+	_release_crew_transits(member)
+	return true
+
+
+func _release_crew_transits(member: CrewMember) -> void:
 	for index in range(_transits.size() - 1, -1, -1):
 		var transit := _transits[index]
 		transit.yielding.erase(member)
@@ -1230,7 +1245,6 @@ func _hurt_crew(member: CrewMember, damage: float) -> bool:
 				other.position = Vector2(other.cell)
 				other.squeeze = 0.0
 			_transits.remove_at(index)
-	return true
 
 
 func _assign_local_jobs() -> bool:

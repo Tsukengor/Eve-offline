@@ -50,8 +50,10 @@ func _test_voyage() -> void:
 		"A jump into a hostile system leaves the map and starts a tactical pause")
 	_check(_voyage.fuel == 3 and _voyage.deck.engine_health == 0.30 and _voyage.velocity.is_zero_approx(),
 		"Jump spends fuel once and the scripted incident damages the ship")
-	for door in _voyage.deck.doors.values():
-		_check(door.automatic, "The incident keeps room doors in automatic mode")
+	for edge in _voyage.deck.doors:
+		var door := _voyage.deck.doors[edge]
+		_check(door.automatic == (edge not in _voyage.deck.hatches),
+			"The incident preserves interior door automation and manual hatch controls")
 	_check(is_instance_valid(_voyage.enemy), "The drill attacks near Cascade")
 
 	_key(KEY_M)

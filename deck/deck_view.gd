@@ -184,6 +184,10 @@ func _select(index: int) -> void:
 	_refresh()
 
 
+func selected_member() -> DeckSimulation.CrewMember:
+	return simulation.crew[_selected] if _selected >= 0 and _selected < simulation.crew.size() else null
+
+
 func _toggle_pause() -> void:
 	get_tree().paused = not get_tree().paused
 	_refresh()
@@ -207,7 +211,7 @@ func _layout_crew_cards() -> void:
 			button.queue_free()
 		_crew_buttons.clear()
 		_crew_selected_styles.clear()
-		_selected = clampi(_selected, 0, count - 1)
+		_selected = clampi(_selected, 0, count - 1) if count > 0 else -1
 		var pitch := 66.0 if count <= 4 else 43.0
 		for index in count:
 			var button := _make_button(Vector2(792, 174 + index * pitch), Vector2(276, pitch - 2), _select.bind(index))
@@ -285,7 +289,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			_select_or_toggle(point, _settings.order_modifier(event))
-		elif event.button_index == MOUSE_BUTTON_RIGHT:
+		elif event.button_index == MOUSE_BUTTON_RIGHT and selected_member() != null:
 			var modifier: bool = _settings.order_modifier(event)
 			if not modifier:
 				for boarder in simulation.boarders:
@@ -341,6 +345,8 @@ func _draw() -> void:
 	if simulation.layout_path != DeckSimulation.RESCUE_LAYOUT:
 		_text(simulation.layout_name, Vector2(54, 190), 15, MUTED)
 	_text("Экипаж", Vector2(792, 164), 21)
+	if simulation.crew.is_empty():
+		_text("На борту никого нет", Vector2(792, 197), 15, MUTED)
 	_draw_deck()
 	if crew_loss_progress >= 0.0:
 		var shade := smoothstep(0.08, 0.95, crew_loss_progress)
@@ -348,8 +354,10 @@ func _draw() -> void:
 
 	_draw_meter("Двигатель · ЭМИ" if simulation.emp_time(simulation.engine_tile) > 0.0 else "Двигатель", minf(simulation.engine_health, simulation.hull.condition(simulation.engine_tile)), 458, AMBER)
 	_draw_meter("Спасательный шлюз", simulation.airlock_progress, 499, ACCENT)
-	var member := simulation.crew[_selected]
-	var readout := _hovered_cell if _hovered_cell != DeckSimulation.INVALID_CELL else Vector2i(member.position.round())
+	var member := selected_member()
+	var readout := _hovered_cell
+	if readout == DeckSimulation.INVALID_CELL:
+		readout = simulation.airlock_tile if member == null else Vector2i(member.position.round())
 	var air := simulation.hull.oxygen_at(readout)
 	_draw_meter("Кислород в отсеке", air, 540, ACCENT if air >= DeckSimulation.Hull.LOW_OXYGEN else DANGER)
 	var charge := simulation.power.energy / DeckSimulation.ShipPower.CAPACITY
@@ -469,22 +477,23 @@ func _draw_deck() -> void:
 	for passenger in simulation.passengers:
 		_draw_passenger(passenger)
 
-	var selected := simulation.crew[_selected]
-	var path := PackedVector2Array([_crew_point(selected)])
-	if selected.landing != simulation.INVALID_CELL:
-		path.append(_cell_center(selected.landing))
-	for tile in selected.route:
-		path.append(_cell_center(tile))
-	if path.size() > 1:
-		draw_polyline(path, selected.color, 2.0, true)
-		draw_circle(path[-1], 4.0 * _deck_cell / CELL, selected.color, true, -1.0, true)
-	if selected.health > 0.0 and selected.blocked:
-		draw_arc(_cell_center(selected.target), 16.0 * _deck_cell / CELL, 0.0, TAU, 28, DANGER, 2.0, true)
+	var selected := selected_member()
+	if selected != null:
+		var path := PackedVector2Array([_crew_point(selected)])
+		if selected.landing != simulation.INVALID_CELL:
+			path.append(_cell_center(selected.landing))
+		for tile in selected.route:
+			path.append(_cell_center(tile))
+		if path.size() > 1:
+			draw_polyline(path, selected.color, 2.0, true)
+			draw_circle(path[-1], 4.0 * _deck_cell / CELL, selected.color, true, -1.0, true)
+		if selected.health > 0.0 and selected.blocked:
+			draw_arc(_cell_center(selected.target), 16.0 * _deck_cell / CELL, 0.0, TAU, 28, DANGER, 2.0, true)
 
-	var selected_point := _crew_point(selected)
-	if selected.health > 0.0:
-		draw_circle(selected_point, 11.0 * _deck_cell / CELL, Color("#142535"), true, -1.0, true)
-		draw_arc(selected_point, 11.0 * _deck_cell / CELL, 0.0, TAU, 30, selected.color, 2.0, true)
+		var selected_point := _crew_point(selected)
+		if selected.health > 0.0:
+			draw_circle(selected_point, 11.0 * _deck_cell / CELL, Color("#142535"), true, -1.0, true)
+			draw_arc(selected_point, 11.0 * _deck_cell / CELL, 0.0, TAU, 30, selected.color, 2.0, true)
 	for member in simulation.occupants():
 		_draw_crew_member(member)
 		if member.faction != 0 and member.health > 0.0:

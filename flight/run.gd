@@ -65,6 +65,7 @@ var _alerts: Array[Dictionary] = []
 var _dismissed_alerts := {}
 var _recruit_role: OptionButton
 var _hire_test_crew: Button
+var _remove_test_crew: Button
 const HackingPanel = preload("res://ui/hacking_panel.gd")
 var _hack_button: Button
 var _hack_panel: HackingPanel
@@ -508,6 +509,7 @@ func _build_security_controls() -> void:
 		_recruit_role.add_item(profile.role)
 	_recruit_role.select(Voyage.DeckSimulation.FIGHTER)
 	_hire_test_crew = _button("Нанять", Vector2(242, 683), Vector2(100, 28), _hire_on_range)
+	_remove_test_crew = _button("Удалить выбранного", Vector2(352, 683), Vector2(194, 28), _remove_on_range)
 	_hack_button = _button("Взлом систем", Vector2(888, 678), Vector2(200, 34), _open_hacking)
 	_hack_panel = HackingPanel.new()
 	_hack_panel.z_index = 18
@@ -536,11 +538,18 @@ func _hire_on_range() -> void:
 		voyage.deck.hire_member(Voyage.DeckSimulation.SPECIALTIES[specialty].role, specialty)
 
 
+func _remove_on_range() -> void:
+	if voyage.in_arena and mode == Mode.DECK and voyage.battle_result.is_empty():
+		voyage.deck.remove_member(deck.selected_member())
+
+
 func _refresh_security_controls() -> void:
 	var on_deck := mode == Mode.DECK and voyage.battle_result.is_empty()
 	_recruit_role.visible = on_deck and voyage.in_arena
 	_hire_test_crew.visible = _recruit_role.visible
 	_hire_test_crew.disabled = not voyage.deck.available_berth()
+	_remove_test_crew.visible = _recruit_role.visible
+	_remove_test_crew.disabled = voyage.deck.crew.is_empty()
 	_hack_button.visible = on_deck and voyage.deck.has_hacker()
 
 

@@ -15,7 +15,7 @@ test('an exterior hatch is valid and disappears when its floor is erased',()=>{
   assert.deepEqual(inspectLayout(data).errors,[]);
   data.plan[1]=data.plan[1].slice(0,3)+'.'+data.plan[1].slice(4);
   prune(data);
-  assert.ok(!data.edges.some(edge=>edge.kind==='hatch'));
+  assert.ok(!data.edges.some(edge=>edge.kind==='hatch' && edgeKey(edge.a,edge.b)===edgeKey([3,1],[3,0])));
   assert.deepEqual(inspectLayout(data).errors,[]);
 });
 
