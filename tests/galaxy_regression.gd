@@ -36,10 +36,72 @@ func _test() -> void:
 				break
 		if form == 1:
 			_check(world.map_extent.x > world.map_extent.y * 1.8, "The Milky Way is a band of stars")
+	_test_save_removal()
 	await _test_session()
 	if failures == 0:
 		print("Galaxy regression checks passed.")
 	quit(failures)
+
+
+func _test_save_removal() -> void:
+	var world := Galaxy.new()
+	world.generate("save-removal-a", Galaxy.MIN_SYSTEMS, 4, 0, "Проверка удаления")
+	world.title += " " + world.party
+	var other := Galaxy.new()
+	other.generate("save-removal-b", Galaxy.MIN_SYSTEMS, 4, 0, "Другая партия")
+	_check(world.write_slot({"system": 0}, false) == OK and world.write_slot({"system": 0}, true) == OK
+		and other.write_slot({"system": 0}, true) == OK, "Save removal fixtures can be written")
+	var saves := Galaxy.slots(world.party)
+	var other_saves := Galaxy.slots(other.party)
+	if saves.size() != 2 or other_saves.size() != 1:
+		_check(false, "All save removal fixtures are listed")
+		return
+	var manual: Dictionary = saves[0] if not saves[0].automatic else saves[1]
+	var auto: Dictionary = saves[0] if saves[0].automatic else saves[1]
+
+	var menu := MENU.instantiate()
+	root.add_child(menu)
+	menu._show_galaxy()
+	var entries: Node = menu._panel.get_child(2).get_child(0)
+	for row in entries.get_children():
+		var load_button := row.get_child(0) as Button
+		if load_button.tooltip_text != Galaxy.slot_label(manual):
+			continue
+		var remove_button := row.get_child(1) as Button
+		_check(remove_button.text == "Удалить", "The remove button is to the right of the load button")
+		remove_button.pressed.emit()
+		var prompt := menu.get_child(-1) as ConfirmationDialog
+		_check(prompt.dialog_text.contains(Galaxy.slot_label(manual)) and prompt.ok_button_text == "Удалить"
+			and prompt.cancel_button_text == "Отмена", "The dialog identifies the slot and has the expected actions")
+		prompt.get_cancel_button().pressed.emit()
+		_check(FileAccess.file_exists(manual.path), "Cancel preserves the selected save")
+		remove_button.pressed.emit()
+		prompt = menu.get_child(-1) as ConfirmationDialog
+		prompt.get_ok_button().pressed.emit()
+		break
+	_check(not FileAccess.file_exists(manual.path) and FileAccess.file_exists(auto.path)
+		and FileAccess.file_exists(other_saves[0].path), "Deleting a manual slot preserves auto saves and other parties")
+	menu.free()
+
+	var game := RUN.instantiate() as Run
+	game.session = Run.Session.GALAXY
+	game.galaxy_world = world
+	root.add_child(game)
+	game._open_pause()
+	game._show_galaxy_load()
+	_check(game._galaxy_slots.get_child_count() == 1, "The in-game list shows the remaining auto save")
+	if game._galaxy_slots.get_child(0) is HBoxContainer:
+		var remove_button := game._galaxy_slots.get_child(0).get_child(1) as Button
+		remove_button.pressed.emit()
+		var prompt := game.get_child(-1) as ConfirmationDialog
+		prompt.get_ok_button().pressed.emit()
+	_check(Galaxy.slots(world.party).is_empty() and game._galaxy_slots.get_child(0) is Label
+		and FileAccess.file_exists(other_saves[0].path), "Deleting the auto save in-game refreshes the list without affecting other parties")
+	game.free()
+	paused = false
+	Galaxy.remove_slot(other_saves[0])
+	DirAccess.remove_absolute(Galaxy.SAVE_DIR.path_join(world.party))
+	DirAccess.remove_absolute(Galaxy.SAVE_DIR.path_join(other.party))
 
 
 func _test_session() -> void:

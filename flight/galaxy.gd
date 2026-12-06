@@ -552,6 +552,31 @@ static func slots(party_filter := "") -> Array[Dictionary]:
 	return saves
 
 
+static func remove_slot(saved: Dictionary) -> Error:
+	var path: String = saved.get("path", "")
+	var party_id: String = saved.get("party", "")
+	var filename := path.get_file()
+	var slot := filename.get_basename()
+	if party_id.is_empty() or party_id != party_id.get_file() or party_id in [".", ".."] \
+			or filename.get_extension() != "save" or (slot != "auto" and not slot.is_valid_int()):
+		return ERR_INVALID_PARAMETER
+	var directory := SAVE_DIR.path_join(party_id)
+	if path != directory.path_join(filename):
+		return ERR_INVALID_PARAMETER
+	var root := DirAccess.open(SAVE_DIR)
+	if root == null:
+		return ERR_FILE_NOT_FOUND
+	var party_dir := DirAccess.open(directory)
+	if root.is_link(party_id) or party_dir == null or party_dir.is_link(filename):
+		return ERR_INVALID_PARAMETER
+	var current := read_slot(path)
+	if current.is_empty():
+		return ERR_FILE_NOT_FOUND
+	if current.get("party") != party_id or current.get("updated") != saved.get("updated"):
+		return ERR_BUSY
+	return party_dir.remove(filename)
+
+
 static func slot_label(data: Dictionary) -> String:
 	var minutes := int(data.elapsed / 60.0)
 	var timestamp := Time.get_datetime_string_from_unix_time(int(data.updated), true).substr(0, 16)

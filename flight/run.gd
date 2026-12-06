@@ -1,5 +1,6 @@
 extends Node2D
 
+const SaveActions = preload("res://ui/galaxy_save_actions.gd")
 const ScanWindow = preload("res://ui/scan_window.gd")
 const ShipHud = preload("res://ui/ship_hud.gd")
 const Voyage = preload("res://flight/voyage_state.gd")
@@ -737,12 +738,23 @@ func _show_galaxy_load() -> void:
 	for child in _galaxy_slots.get_children():
 		_galaxy_slots.remove_child(child)
 		child.queue_free()
-	for saved in Voyage.Galaxy.slots(galaxy_world.party):
+	var saves := Voyage.Galaxy.slots(galaxy_world.party)
+	if saves.is_empty():
+		var empty := Label.new()
+		empty.text = "Сохранений партии пока нет."
+		_galaxy_slots.add_child(empty)
+	for saved in saves:
+		var row := HBoxContainer.new()
+		_galaxy_slots.add_child(row)
 		var button := _button(Voyage.Galaxy.slot_label(saved), Vector2.ZERO, Vector2.ZERO, _load_galaxy.bind(saved))
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.tooltip_text = button.text
-		button.reparent(_galaxy_slots, false)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.reparent(row, false)
 		button.custom_minimum_size.y = 39
+		var remove := _button("Удалить", Vector2.ZERO, Vector2.ZERO, SaveActions.confirm_removal.bind(self, saved, _show_galaxy_load))
+		remove.reparent(row, false)
+		remove.custom_minimum_size = Vector2(120, 39)
 	_galaxy_load.show()
 
 

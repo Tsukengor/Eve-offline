@@ -5,6 +5,7 @@ const Settings = preload("res://ui/game_settings.gd")
 
 const Run = preload("res://flight/run.gd")
 const Galaxy = preload("res://flight/galaxy.gd")
+const SaveActions = preload("res://ui/galaxy_save_actions.gd")
 const RUN := preload("res://flight/run.tscn")
 const SHIP := preload("res://assets/flight/rescue_ship.png")
 const STARS := preload("res://assets/flight/starfield.png")
@@ -16,7 +17,6 @@ var _panel: VBoxContainer
 var _binding_buttons: Dictionary = {}
 var _capturing := ""
 var _status: Label
-var _remove_updates: Button
 var _page := "main"
 var settings_only := false
 signal settings_closed
@@ -29,12 +29,6 @@ func _ready() -> void:
 		_show_settings()
 	else:
 		get_tree().paused = false
-		_remove_updates = _menu_button(self, "Удалить обновления", _confirm_remove_updates, Vector2(214, 36))
-		_remove_updates.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-		_remove_updates.offset_left = -281
-		_remove_updates.offset_top = -50
-		_remove_updates.offset_right = -67
-		_remove_updates.offset_bottom = -14
 		_show_main()
 
 
@@ -66,9 +60,6 @@ func _draw() -> void:
 
 func _new_panel(page: String, title: String, width := 385.0) -> void:
 	_page = page
-	if is_instance_valid(_remove_updates):
-		_remove_updates.visible = page == "main"
-		_remove_updates.disabled = not get_node("/root/AppUpdater").can_remove_downloads()
 	_capturing = ""
 	_binding_buttons.clear()
 	if is_instance_valid(_panel):
@@ -93,28 +84,6 @@ func _show_main() -> void:
 	_menu_button(_panel, "Полигон", _start.bind(Run.Session.ARENA))
 	_menu_button(_panel, "Настройки", _show_settings)
 	_menu_button(_panel, "Выход", get_tree().quit)
-
-
-func _confirm_remove_updates() -> void:
-	var updater := get_node("/root/AppUpdater")
-	var dialog := ConfirmationDialog.new()
-	dialog.title = "Удалить обновления"
-	dialog.dialog_text = "Удалить сохранённые копии обновлений? Запущенная версия и сохранения игры будут сохранены."
-	dialog.ok_button_text = "Удалить"
-	dialog.cancel_button_text = "Отмена"
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.confirmed.connect(func() -> void:
-		var removed: bool = updater.remove_downloads()
-		_remove_updates.disabled = not updater.can_remove_downloads()
-		dialog.queue_free()
-		var result := AcceptDialog.new()
-		result.title = "Обновления"
-		result.dialog_text = "Сохранённые обновления удалены." if removed else "Часть файлов обновлений удалить не удалось."
-		result.confirmed.connect(result.queue_free)
-		add_child(result)
-		result.popup_centered())
-	add_child(dialog)
-	dialog.popup_centered()
 
 
 func _show_campaign() -> void:
@@ -154,9 +123,13 @@ func _show_galaxy() -> void:
 	if saves.is_empty():
 		entries.add_child(_text("Сохранений пока нет.", 17, DIM))
 	for saved in saves:
-		var button := _menu_button(entries, Galaxy.slot_label(saved), _start_galaxy.bind(saved), Vector2(200, 40))
+		var row := HBoxContainer.new()
+		entries.add_child(row)
+		var button := _menu_button(row, Galaxy.slot_label(saved), _start_galaxy.bind(saved), Vector2(0, 40))
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		button.tooltip_text = button.text
+		_menu_button(row, "Удалить", SaveActions.confirm_removal.bind(self, saved, _show_galaxy), Vector2(120, 40))
 	_menu_button(_panel, "Назад", _show_main, Vector2(200, 42))
 
 
@@ -353,7 +326,7 @@ func _text(value: String, font_size: int, color: Color) -> Label:
 	return label
 
 
-func _menu_button(parent: Control, title: String, action: Callable, extent := Vector2(200, 54)) -> Button:
+func _menu_button(parent: Container, title: String, action: Callable, extent := Vector2(200, 54)) -> Button:
 	var button := Button.new()
 	button.text = title
 	button.custom_minimum_size = extent
