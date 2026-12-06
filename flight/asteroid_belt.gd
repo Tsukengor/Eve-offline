@@ -32,6 +32,17 @@ static func generate(center: Vector2, sector: int) -> Array[Rock]:
 	return rocks
 
 
+static func inner_field(center: Vector2, sector: int) -> Array[Rock]:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([sector, 84172])
+	var rocks: Array[Rock] = []
+	for index in 105:
+		var angle := TAU * index / 105.0 + rng.randf_range(-0.02, 0.02)
+		var point := center + Vector2.from_angle(angle) * rng.randf_range(650.0, 1300.0)
+		rocks.append(_rock(point, Vector3i(0, 0, -index - 1), rng))
+	return rocks
+
+
 static func deep_field(center: Vector2, sector: int, chunk: Vector2i, destroyed: Dictionary) -> Array[Rock]:
 	var rocks: Array[Rock] = []
 	var rng := RandomNumberGenerator.new()

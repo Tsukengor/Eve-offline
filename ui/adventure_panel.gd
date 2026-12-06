@@ -91,7 +91,7 @@ func _build_contracts() -> void:
 		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(text)
 		text.add_child(_line(job.title, 19))
-		text.add_child(_line("%s → %s, «%s»   ·   %d кр. / %d дет." % [
+		text.add_child(_line("%s → %s, «%s»   ·   %d \uE000 / %d дет." % [
 			Voyage.SYSTEMS[job.from].station, Voyage.SYSTEMS[job.to].name,
 			Voyage.SYSTEMS[job.to].station, job.credits, job.parts], 15))
 		text.add_child(_line(job.brief, 15))
@@ -164,7 +164,7 @@ func _build_recruitment() -> void:
 		title.add_theme_color_override("font_color", profile.color)
 		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(title)
-		_button(row, "Нанять за %d кр." % Adventure.HIRE_COST, _perform.bind(voyage.hire_recruit.bind(candidate.id)),
+		_button(row, "Нанять за %d \uE000" % Adventure.HIRE_COST, _perform.bind(voyage.hire_recruit.bind(candidate.id)),
 			crew.available_berth() and voyage.adventure.credits >= Adventure.HIRE_COST)
 
 
@@ -180,7 +180,7 @@ func _build_workshop() -> void:
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(label)
 		var cost := save.module_cost(module)
-		var price := "%d кр. / %d дет." % [cost.x, cost.y] if level < 2 else "Максимум"
+		var price := "%d \uE000 / %d дет." % [cost.x, cost.y] if level < 2 else "Максимум"
 		_button(row, price, _perform.bind(voyage.refit.bind(module)),
 			level < 2 and save.credits >= cost.x and save.parts >= cost.y)
 	_body.add_child(HSeparator.new())
@@ -210,7 +210,7 @@ func _build_workshop() -> void:
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(label)
 		var price: int = Adventure.WEAPON_PRICES[index]
-		_button(row, "Купить за %d кр." % price, _perform.bind(voyage.purchase_weapon.bind(index)), save.credits >= price)
+		_button(row, "Купить за %d \uE000" % price, _perform.bind(voyage.purchase_weapon.bind(index)), save.credits >= price)
 
 
 func _perform(action: Callable) -> void:

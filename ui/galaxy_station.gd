@@ -1,0 +1,362 @@
+extends PanelContainer
+
+signal dismissed
+signal service_requested(service: int)
+signal delivery_turned_in
+signal delivery_cancelled
+signal expedition_resolved(site: int, choice: int)
+signal scientist_consulted
+signal fleet_hired(option: int)
+signal market_opened
+signal good_traded(kind: int, buying: bool)
+
+const Voyage = preload("res://flight/voyage_state.gd")
+const Galaxy = Voyage.Galaxy
+const StationShop = preload("res://ui/station_shop.gd")
+const SERVICE_NAMES := ["Заправка", "Ремонт", "Лечение"]
+
+var _voyage: Voyage
+var station_mode := false
+var expedition_site := -1
+var _expedition: VBoxContainer
+var _expedition_text: Label
+var _expedition_choices: Array[Button] = []
+var _research_log: Label
+var _consult: Button
+var _journal: VBoxContainer
+var _journal_tab: ScrollContainer
+var _expedition_tab: ScrollContainer
+var _journal_delivery: Label
+var _turn_in: Button
+var _cancel_delivery: Button
+var _heading: Label
+var _status: Label
+var _tabs: TabContainer
+var _dock: VBoxContainer
+var _specialty: Label
+var _buttons: Array[Button] = []
+var _services_tab: ScrollContainer
+var _market_tab: ScrollContainer
+var _contracts_tab: ScrollContainer
+var _contracts: VBoxContainer
+var _expanded_contracts: Dictionary[int, bool] = {}
+var _crew_shop: StationShop
+var _gear_shop: StationShop
+var _station_news: Label
+var _fleet_buttons: Array[Button] = []
+var _trade: VBoxContainer
+var _trade_rows: Array[Dictionary] = []
+var _news: RichTextLabel
+
+
+func _ready() -> void:
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 8)
+	add_child(rows)
+	_heading = Label.new()
+	_heading.add_theme_font_size_override("font_size", 25)
+	rows.add_child(_heading)
+	_status = Label.new()
+	rows.add_child(_status)
+	_tabs = TabContainer.new()
+	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rows.add_child(_tabs)
+	_build_journal()
+	_build_expedition()
+	_build_trade()
+	_build_services()
+	_build_fleet()
+	_contracts = VBoxContainer.new()
+	_contracts_tab = _add_scroll_tab("Задания", _contracts)
+	_news = RichTextLabel.new()
+	_news.name = "Новости"
+	_news.custom_minimum_size.y = 220
+	_tabs.add_child(_news)
+	var back := _button("Закрыть", dismissed.emit)
+	rows.add_child(back)
+
+
+func _add_scroll_tab(title: String, content: VBoxContainer) -> ScrollContainer:
+	var scroll := ScrollContainer.new()
+	scroll.name = title
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(content)
+	_tabs.add_child(scroll)
+	return scroll
+
+
+func _build_journal() -> void:
+	_journal = VBoxContainer.new()
+	_journal_tab = _add_scroll_tab("Журнал", _journal)
+	_journal_delivery = Label.new()
+	_journal_delivery.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_journal.add_child(_journal_delivery)
+	_turn_in = _button("Сдать груз", delivery_turned_in.emit)
+	_journal.add_child(_turn_in)
+	_cancel_delivery = _button("Отказаться от доставки", delivery_cancelled.emit)
+	_journal.add_child(_cancel_delivery)
+	_research_log = Label.new()
+	_research_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_journal.add_child(_research_log)
+	_consult = _button("Получить консультацию учёного", scientist_consulted.emit)
+	_journal.add_child(_consult)
+
+
+func _build_expedition() -> void:
+	_expedition = VBoxContainer.new()
+	_expedition_tab = _add_scroll_tab("Обследование", _expedition)
+	_expedition_text = Label.new()
+	_expedition_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_expedition.add_child(_expedition_text)
+
+
+func _build_services() -> void:
+	_dock = VBoxContainer.new()
+	_services_tab = _add_scroll_tab("Услуги", _dock)
+	_specialty = Label.new()
+	_dock.add_child(_specialty)
+	for index in SERVICE_NAMES.size():
+		var button := _button("", service_requested.emit.bind(index))
+		_dock.add_child(button)
+		_buttons.append(button)
+	_dock.add_child(HSeparator.new())
+
+
+func _build_fleet() -> void:
+	_section_heading(_dock, "Флот")
+	for index in Voyage.FLEET_PRICES.size():
+		var title: String = ["Нанять эскорт · 240 \uE000", "Нанять флот вторжения · 4500 \uE000",
+			"Запросить имперский флот"][index]
+		var button := _button(title, fleet_hired.emit.bind(index))
+		_dock.add_child(button)
+		_fleet_buttons.append(button)
+	_dock.add_child(HSeparator.new())
+	_section_heading(_dock, "Новости")
+	_station_news = Label.new()
+	_station_news.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dock.add_child(_station_news)
+
+
+func _build_trade() -> void:
+	_trade = VBoxContainer.new()
+	_market_tab = _add_scroll_tab("Рынок", _trade)
+	_trade.add_child(_button("Открыть биржу", market_opened.emit))
+	_crew_shop = StationShop.new()
+	_crew_shop.crew_only = true
+	_crew_shop.recruit_hired.connect(func(id: int) -> void: _voyage.hire_galaxy_recruit(id))
+	_trade.add_child(_crew_shop)
+	_trade.add_child(HSeparator.new())
+	_gear_shop = StationShop.new()
+	_gear_shop.refit_bought.connect(func(key: String) -> void: _voyage.buy_galaxy_refit(key))
+	_gear_shop.weapon_fitted.connect(func(index: int) -> void: _voyage.fit_galaxy_weapon(index))
+	_gear_shop.relic_fitted.connect(func(index: int) -> void: _voyage.fit_relic(index))
+	_trade.add_child(_gear_shop)
+	_trade.add_child(HSeparator.new())
+	_section_heading(_trade, "Товары")
+	for kind in Galaxy.Economy.GOODS.size():
+		var row := HBoxContainer.new()
+		_trade.add_child(row)
+		var description := Label.new()
+		description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(description)
+		var buy := _button("Купить", good_traded.emit.bind(kind, true))
+		row.add_child(buy)
+		var sell := _button("Продать", good_traded.emit.bind(kind, false))
+		row.add_child(sell)
+		_trade_rows.append({"description": description, "buy": buy, "sell": sell})
+
+
+func open(voyage: Voyage, at_station: bool, site := -1) -> void:
+	_expanded_contracts.clear()
+	station_mode = at_station
+	expedition_site = site
+	present(voyage)
+	if expedition_site >= 0:
+		_tabs.current_tab = _expedition_tab.get_index()
+	else:
+		_tabs.current_tab = _services_tab.get_index() if station_mode else _journal_tab.get_index()
+	show()
+
+
+func present(voyage: Voyage) -> void:
+	_voyage = voyage
+	var world := voyage.galaxy
+	var sector := voyage.current_system
+	var star := voyage.system_data(sector)
+	var owner: int = star.owner
+	var station := station_mode and voyage.station_access()
+	_heading.text = "Станция «%s»" % star.station if station else "Журнал свободного полёта"
+	var standing := ""
+	if owner >= 0:
+		standing = " · %s (%+d)" % [Galaxy.STANDING_NAMES[world.standing(owner)], world.reputation.get(owner, 0)]
+	_status.text = "%s%s · %d \uE000" % [world.control_name(sector), standing, world.credits]
+	_tabs.set_tab_hidden(_journal_tab.get_index(), station or expedition_site >= 0)
+	_tabs.set_tab_hidden(_expedition_tab.get_index(), expedition_site < 0)
+	if expedition_site >= 0:
+		_present_expedition(world.expeditions)
+	_tabs.set_tab_hidden(_services_tab.get_index(), not station)
+	_tabs.set_tab_hidden(_contracts_tab.get_index(), not station)
+	if station:
+		for index in _fleet_buttons.size():
+			var blocker := _voyage.fleet_hire_blocker(index)
+			_fleet_buttons[index].disabled = not blocker.is_empty()
+			_fleet_buttons[index].tooltip_text = blocker
+	_present_services(owner, station)
+	_present_market(world, sector, station)
+	_present_journal(world)
+	if station:
+		_present_contracts()
+
+
+func _present_expedition(story: Galaxy.Expeditions) -> void:
+	var site := expedition_site
+	var definition := story.definition(site)
+	_heading.text = definition.title
+	var result: int = story.results.get(site, -1)
+	var options: Array = definition.choices
+	_expedition_text.text = definition.intro if result < 0 else options[result].outcome
+	while _expedition_choices.size() < options.size():
+		var index := _expedition_choices.size()
+		var button := _button("", func() -> void: expedition_resolved.emit(expedition_site, index))
+		_expedition.add_child(button)
+		_expedition_choices.append(button)
+	for index in _expedition_choices.size():
+		var button := _expedition_choices[index]
+		button.visible = index < options.size() and story.choice_available(site, options[index])
+		if button.visible:
+			var blocker := _voyage.expedition_choice_blocker(site, index)
+			button.text = options[index].label
+			button.disabled = not blocker.is_empty()
+			button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			button.tooltip_text = blocker
+
+
+func _present_journal(world: Galaxy) -> void:
+	var story := world.expeditions
+	var entries := PackedStringArray()
+	for site in story.discovered:
+		var system := _voyage.system_data(story.sites[site])
+		entries.append("%s · %s · %s" % [story.title(site), system.name,
+			"изучено" if story.results.has(site) else "ожидает обследования"])
+	if story.results.has(Galaxy.Expeditions.Site.DEVICE) and not story.restored:
+		for system in story.labs:
+			entries.append("Учёный · %s · %s" % [_voyage.system_data(system).station,
+				"консультация получена" if system in story.consultants else "доступен на станции"])
+	for finding: String in story.research.values():
+		entries.append("Исследование · %s" % finding)
+	_research_log.text = "
+".join(entries)
+	_consult.visible = _voyage.can_consult_scientist()
+	var delivery := world.delivery
+	_turn_in.visible = _voyage.can_turn_in_delivery()
+	_cancel_delivery.visible = not delivery.is_empty() and not _turn_in.visible
+	_cancel_delivery.disabled = not _voyage.galaxy_save_blocker().is_empty()
+	if delivery.is_empty():
+		_journal_delivery.text = "Грузовых заданий в работе нет."
+	else:
+		var destination := _voyage.system_data(delivery.target)
+		_journal_delivery.text = "Груз для станции «%s», система %s. Награда %d \uE000" % [
+			destination.station, destination.name, delivery.reward]
+		if world.station_destroyed(delivery.target):
+			_journal_delivery.text += " Станция уничтожена."
+
+
+func _present_services(owner: int, station: bool) -> void:
+	_specialty.text = Galaxy.SPECIALTIES[owner % Galaxy.SPECIALTIES.size()] if owner >= 0 else ""
+	_specialty.visible = station and owner >= 0
+	for index in _buttons.size():
+		var button := _buttons[index]
+		button.visible = station
+		if not station:
+			continue
+		var quote := _voyage.station_quote(index)
+		button.disabled = quote.y <= 0
+		if quote.x == 0:
+			button.text = "%s · не требуется" % SERVICE_NAMES[index]
+		elif quote.y == 0:
+			button.text = "%s · недостаточно кредитов" % SERVICE_NAMES[index]
+		else:
+			var price := "%d \uE000" % (quote.y * quote.z) if quote.z > 0 else "бесплатно"
+			button.text = "%s · %s · %s" % [SERVICE_NAMES[index],
+				"полностью" if quote.x == quote.y else "частично (%d/%d)" % [quote.y, quote.x], price]
+
+
+func _present_contracts() -> void:
+	for child in _contracts.get_children():
+		_contracts.remove_child(child)
+		child.queue_free()
+	var jobs := _voyage.station_contracts()
+	if jobs.is_empty():
+		_section_heading(_contracts, "На станции сейчас нет доступных заданий.")
+	for job in jobs:
+		var kind: int = job.kind
+		var target := _voyage.system_data(job.target)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		_contracts.add_child(row)
+		for value: String in [Galaxy.CONTRACT_TITLES[kind], target.name, "%d \uE000" % job.reward]:
+			var cell := Label.new()
+			cell.text = value
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.add_child(cell)
+		var detail := _button("Подробности", Callable())
+		detail.toggle_mode = true
+		detail.button_pressed = _expanded_contracts.get(kind, false)
+		row.add_child(detail)
+		var action := "Взять задание"
+		if job.ready:
+			action = "Сдать груз" if kind == Galaxy.Contract.DELIVERY else "Сдать задание"
+		row.add_child(_button(action, _voyage.interact_with_contract.bind(kind)))
+		var description := Label.new()
+		description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		description.text = [
+			"Доставьте груз на станцию «%s» и сдайте его по прибытии." % target.station,
+			"Войдите в систему %s, найдите торговый транспорт и прикройте его до завершения перелёта." % target.name,
+			"Обезвредьте оба пиратских корабля в системе %s." % target.name,
+			"Включите модуль обзора в борткомпьютере и просканируйте систему %s." % target.name,
+		][kind]
+		if kind != Galaxy.Contract.DELIVERY:
+			description.text += " Отчитайтесь на станции «%s»." % _voyage.system_data(job.source).station
+		description.visible = detail.button_pressed
+		detail.toggled.connect(func(expanded: bool) -> void:
+			_expanded_contracts[kind] = expanded
+			description.visible = expanded)
+		_contracts.add_child(description)
+		_contracts.add_child(HSeparator.new())
+
+
+func _section_heading(parent: VBoxContainer, title: String) -> void:
+	var heading := Label.new()
+	heading.text = title
+	heading.add_theme_font_size_override("font_size", 21)
+	parent.add_child(heading)
+
+
+func _present_market(world: Galaxy, sector: int, station: bool) -> void:
+	var market := world.economy
+	_tabs.set_tab_hidden(_market_tab.get_index(), not station)
+	_tabs.set_tab_hidden(_news.get_index(), station or expedition_site >= 0 or not _voyage.station_access() and not _voyage.computer.enabled("news"))
+	if station:
+		_crew_shop.present(_voyage)
+		_gear_shop.present(_voyage)
+		for kind in _trade_rows.size():
+			var row := _trade_rows[kind]
+			var count: int = market.inventories[sector][kind]
+			var price := market.unit_price(sector, kind)
+			row.description.text = "%s · запас %d · в трюме %d" % [Galaxy.Economy.GOODS[kind], count, market.cargo[kind]]
+			row.buy.text = "Купить %d \uE000" % price
+			row.sell.text = "Продать %d \uE000" % maxi(1, price - 2)
+			row.buy.disabled = world.credits < price or count == 0 or market.cargo_used() >= Galaxy.Economy.CARGO_LIMIT
+			row.sell.disabled = market.cargo[kind] == 0
+	_news.text = "\n\n".join(market.news) if not market.news.is_empty() else "На этот день новостей нет."
+	_station_news.text = _news.text
+
+
+func _button(title: String, action: Callable) -> Button:
+	var button := Button.new()
+	button.text = title
+	button.custom_minimum_size.y = 33
+	if action.is_valid():
+		button.pressed.connect(action)
+	return button

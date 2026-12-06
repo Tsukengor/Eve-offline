@@ -46,7 +46,7 @@ def download(cache, filename, expected):
 def run_checks(editor, env):
     invoke = [str(editor), "--headless", "--path", str(ROOT)]
     subprocess.run([*invoke, "--editor", "--import"], env=env, check=True, timeout=180)
-    for suite in ("deck", "combat", "voyage"):
+    for suite in ("deck", "combat", "voyage", "galaxy"):
         subprocess.run(
             [*invoke, "--fixed-fps", "60", "--script", f"res://tests/{suite}_regression.gd"],
             env=env, check=True, timeout=60,

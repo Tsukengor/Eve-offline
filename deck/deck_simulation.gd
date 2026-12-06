@@ -107,6 +107,8 @@ class CrewMember:
 	var color: Color
 
 	var specialty := 0
+	var rank := 0
+	var echo_touched := false
 	var cell: Vector2i
 	var position: Vector2
 	var target := INVALID_CELL
@@ -119,7 +121,7 @@ class CrewMember:
 	var blocked := false
 	var health := STANDARD_HEALTH
 	var max_health: float:
-		get: return FIGHTER_HEALTH if specialty == FIGHTER else STANDARD_HEALTH
+		get: return (FIGHTER_HEALTH if specialty == FIGHTER else STANDARD_HEALTH) + float(rank) * 12.0 - (12.0 if echo_touched else 0.0)
 
 	var gait := 0.0
 	var repair_phase := 0.0
@@ -219,6 +221,7 @@ var emp_timers: Dictionary[int, float] = {}
 var emp_recovery_time := 0.0
 var _emp_recovery_loss := 0.0
 var computer_outage := 0.0
+var electronics_burned := false
 var firewall := 0.0
 var hack_cooldown := 0.0
 var teleport_flash := 0.0
@@ -314,6 +317,7 @@ func joined(a: Vector2i, b: Vector2i) -> bool:
 
 
 func reset(for_flight := false) -> void:
+	electronics_burned = false
 	crew.assign([
 		CrewMember.new("Мира", "Пилот", Color("#90c8ff"), _spawns[0]),
 		CrewMember.new("Лев", "Инженер", Color("#f7bf79"), _spawns[1]),
@@ -360,13 +364,15 @@ func available_berth() -> bool:
 	return crew.size() < CREW_LIMIT or crew.any(func(member: CrewMember) -> bool: return member.health <= 0.0)
 
 
-func hire_member(title: String, specialty: int) -> bool:
+func hire_member(title: String, specialty: int, rank := 0) -> bool:
 	if not available_berth() or specialty < 0 or specialty >= SPECIALTIES.size():
 		return false
 	var spawn := _free_berth()
 	if spawn == INVALID_CELL:
 		return false
 	var recruit := make_member(title, specialty, spawn)
+	recruit.rank = clampi(rank, 0, 2)
+	recruit.health = recruit.max_health
 	for index in crew.size():
 		if crew[index].health <= 0.0:
 			crew[index] = recruit
@@ -403,12 +409,12 @@ func crew_checkpoint() -> Array:
 	var roster: Array = []
 	for member in crew:
 		roster.append({"title": member.title, "specialty": member.specialty, "cell": member.cell, "position": member.position,
-			"health": member.health, "max_health": member.max_health, "target": member.target, "order": member.order})
+			"health": member.health, "max_health": member.max_health, "rank": member.rank, "echo_touched": member.echo_touched, "target": member.target, "order": member.order})
 	return roster
 
 
-func restore_roster(roster: Array) -> void:
-	if roster.size() < 4:
+func restore_roster(roster: Array, allow_small := false) -> void:
+	if roster.size() < 4 and not allow_small:
 		return
 	var restored: Array[CrewMember] = []
 	var occupied := {}
@@ -424,7 +430,11 @@ func restore_roster(roster: Array) -> void:
 			return
 		var tile: Vector2i = data.cell
 		var member := make_member(data.title.substr(0, 22), specialty, tile)
-		var previous_max := clampf(float(data.get("max_health", STANDARD_HEALTH)), 1.0, FIGHTER_HEALTH)
+		member.rank = clampi(int(data.get("rank", 0)), 0, 2)
+		member.echo_touched = data.get("echo_touched", false)
+		if member.echo_touched:
+			member.color = member.color.lerp(Color("#b696eb"), 0.55)
+		var previous_max := clampf(float(data.get("max_health", STANDARD_HEALTH)), 1.0, FIGHTER_HEALTH + 24.0)
 		var health := clampf(float(data.get("health", previous_max)) / previous_max, 0.0, 1.0) * member.max_health
 		if health > 0.0 and (not hull.room_at.has(tile) or tile in module_cells or occupied.has(tile)):
 			return
@@ -442,6 +452,56 @@ func restore_roster(roster: Array) -> void:
 		if member.target != INVALID_CELL:
 			_replan(member)
 	changed.emit()
+
+
+func flight_checkpoint() -> Dictionary:
+	var room_states := []
+	for room in hull.rooms:
+		room_states.append(Vector2(room.integrity, room.oxygen))
+	var door_states := {}
+	for edge in doors:
+		var door := doors[edge]
+		door_states[edge] = [door.wants_open, door.automatic, door.openness, door.lock_time,
+			door.lock_faction, door.force_progress, door.open_before_hack]
+	return {"roster": crew_checkpoint(), "rooms": room_states, "doors": door_states,
+		"hull": hull.integrity, "breaches": hull.breaches.duplicate(), "engine": engine_health,
+		"energy": power.energy, "airlock": airlock_progress, "emp": emp_timers.duplicate(),
+		"emp_time": emp_recovery_time, "emp_loss": _emp_recovery_loss, "outage": computer_outage,
+		"hacks": room_hacks.duplicate(), "firewall": firewall, "hack_cooldown": hack_cooldown,
+		"rng": _rng.state, "electronics_burned": electronics_burned}
+
+
+func restore_flight(saved: Dictionary) -> void:
+	hull.integrity = saved.hull
+	hull.breaches.assign(saved.breaches)
+	for index in mini(hull.rooms.size(), saved.rooms.size()):
+		hull.rooms[index].integrity = saved.rooms[index].x
+		hull.rooms[index].oxygen = saved.rooms[index].y
+	for edge in saved.doors:
+		if not doors.has(edge):
+			continue
+		var state: Array = saved.doors[edge]
+		var door := doors[edge]
+		door.wants_open = state[0]
+		door.automatic = state[1]
+		door.openness = state[2]
+		door.lock_time = state[3]
+		door.lock_faction = state[4]
+		door.force_progress = state[5]
+		door.open_before_hack = state[6]
+	engine_health = saved.engine
+	power.energy = saved.energy
+	airlock_progress = saved.airlock
+	emp_timers.assign(saved.emp)
+	emp_recovery_time = saved.emp_time
+	_emp_recovery_loss = saved.emp_loss
+	computer_outage = saved.outage
+	room_hacks.assign(saved.hacks)
+	firewall = saved.firewall
+	hack_cooldown = saved.hack_cooldown
+	_rng.state = saved.rng
+	electronics_burned = saved.get("electronics_burned", false)
+	restore_roster(saved.roster, true)
 
 
 func service_at_station() -> void:
@@ -499,8 +559,26 @@ func pilot_efficiency() -> float:
 	return skill * lerpf(0.35, 1.0, hull.condition(bridge_tile)) * (0.32 if hacked(bridge_tile) else 1.0)
 
 
+func burn_electronics() -> void:
+	electronics_burned = true
+	power.energy = 0.0
+	for tile: Vector2i in module_cells:
+		hull.rooms[hull.room_at[tile]].integrity = 0.0
+	changed.emit()
+
+
+func neutralize_crew() -> void:
+	for member in crew:
+		if member.health > 0.0:
+			_hurt_crew(member, member.max_health)
+	for member in boarders:
+		if member.health > 0.0:
+			_hurt_crew(member, member.max_health)
+	changed.emit()
+
+
 func module_online(tile: Vector2i) -> bool:
-	return tile != INVALID_CELL and hull.condition(tile) > 0.0 and emp_time(tile) == 0.0 and not (tile in [weapons_tile, airlock_tile, shield_tile, teleport_tile] and hacked(tile))
+	return not electronics_burned and tile != INVALID_CELL and hull.condition(tile) > 0.0 and emp_time(tile) == 0.0 and not (tile in [weapons_tile, airlock_tile, shield_tile, teleport_tile] and hacked(tile))
 
 
 func emp_time(tile: Vector2i) -> float:

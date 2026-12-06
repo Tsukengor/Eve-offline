@@ -4,6 +4,7 @@ const Settings = preload("res://ui/game_settings.gd")
 @onready var _settings: Settings = get_node("/root/GameSettings")
 
 const Run = preload("res://flight/run.gd")
+const Galaxy = preload("res://flight/galaxy.gd")
 const RUN := preload("res://flight/run.tscn")
 const SHIP := preload("res://assets/flight/rescue_ship.png")
 const STARS := preload("res://assets/flight/starfield.png")
@@ -33,6 +34,14 @@ func _ready() -> void:
 func _draw() -> void:
 	draw_texture_rect(STARS, Rect2(Vector2.ZERO, size), false, Color("#526e8d"))
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.025, 0.06, 0.10, 0.60))
+	if is_instance_valid(_panel):
+		var bounds := Rect2(_panel.position - Vector2(18, 14), _panel.size + Vector2(36, 28))
+		var plate := StyleBoxFlat.new()
+		plate.bg_color = Color(0.045, 0.090, 0.145, 0.88)
+		plate.border_color = Color("#365674")
+		plate.set_border_width_all(1)
+		plate.set_corner_radius_all(8)
+		draw_style_box(plate, bounds)
 	if _page in ["main", "campaign"]:
 		var center := size * Vector2(0.71, 0.53)
 		var accent := Color("#344b63")
@@ -60,6 +69,7 @@ func _new_panel(page: String, title: String, width := 385.0) -> void:
 	_panel.size.x = width
 	_panel.add_theme_constant_override("separation", 9)
 	add_child(_panel)
+	_panel.resized.connect(queue_redraw)
 	_panel.add_child(_text(title, 44, INK))
 	queue_redraw()
 
@@ -68,6 +78,7 @@ func _show_main() -> void:
 	_new_panel("main", "Eve Offline")
 	_menu_button(_panel, "Кампания", _show_campaign)
 	_menu_button(_panel, "Приключение", _show_adventure)
+	_menu_button(_panel, "Свободный полёт", _show_galaxy)
 	_menu_button(_panel, "Обучение", _start.bind(Run.Session.TRAINING))
 	_menu_button(_panel, "Полигон", _start.bind(Run.Session.ARENA))
 	_menu_button(_panel, "Настройки", _show_settings)
@@ -95,6 +106,84 @@ func _confirm_new_adventure() -> void:
 	_panel.add_child(_text("Новый рейс заменит сохранение приключения.", 17, DIM))
 	_menu_button(_panel, "Начать новый рейс", _start.bind(Run.Session.ADVENTURE))
 	_menu_button(_panel, "Назад", _show_adventure)
+
+
+func _show_galaxy() -> void:
+	_new_panel("galaxy", "Свободный полёт", 720.0)
+	_menu_button(_panel, "Новая партия", _setup_galaxy, Vector2(200, 42))
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.y = 312
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_panel.add_child(scroll)
+	var entries := VBoxContainer.new()
+	entries.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(entries)
+	var saves := Galaxy.slots()
+	if saves.is_empty():
+		entries.add_child(_text("Сохранений пока нет.", 17, DIM))
+	for saved in saves:
+		var button := _menu_button(entries, Galaxy.slot_label(saved), _start_galaxy.bind(saved), Vector2(200, 40))
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		button.tooltip_text = button.text
+	_menu_button(_panel, "Назад", _show_main, Vector2(200, 42))
+
+
+func _setup_galaxy() -> void:
+	_new_panel("galaxy_setup", "Новая галактика", 514.0)
+	var title := LineEdit.new()
+	title.placeholder_text = "Пограничный рейс"
+	title.max_length = 40
+	_galaxy_setting("Название партии", title)
+	var seed_field := LineEdit.new()
+	seed_field.placeholder_text = "Случайный, если оставить пустым"
+	seed_field.max_length = 64
+	_galaxy_setting("Сид", seed_field)
+	var stars := SpinBox.new()
+	stars.min_value = Galaxy.MIN_SYSTEMS
+	stars.max_value = Galaxy.MAX_SYSTEMS
+	stars.value = Galaxy.DEFAULT_SYSTEMS
+	_galaxy_setting("Звёздных систем", stars)
+	var empires := SpinBox.new()
+	empires.min_value = 2
+	empires.max_value = Galaxy.MAX_EMPIRES
+	empires.value = Galaxy.DEFAULT_EMPIRES
+	_galaxy_setting("Империй", empires)
+	var form := OptionButton.new()
+	for name in Galaxy.FORM_NAMES:
+		form.add_item(name)
+	_galaxy_setting("Форма галактики", form)
+	_menu_button(_panel, "Начать полёт", func() -> void:
+		stars.apply()
+		empires.apply()
+		var world := Galaxy.new()
+		world.generate(seed_field.text, int(stars.value), int(empires.value), form.selected, title.text)
+		_start_galaxy({}, world)
+	)
+	_menu_button(_panel, "Назад", _show_galaxy, Vector2(200, 42))
+
+
+func _galaxy_setting(title: String, input: Control) -> void:
+	var row := HBoxContainer.new()
+	_panel.add_child(row)
+	var label := _text(title, 18, INK)
+	label.custom_minimum_size.x = 174
+	row.add_child(label)
+	input.custom_minimum_size.y = 38
+	input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(input)
+
+
+func _start_galaxy(saved: Dictionary, world: Galaxy = null) -> void:
+	var game: Run = RUN.instantiate()
+	game.session = Run.Session.GALAXY
+	if world == null:
+		world = Galaxy.new()
+		world.restore_world(saved)
+	game.galaxy_world = world
+	game.galaxy_ship = saved.get("ship", {})
+	get_tree().root.add_child(game)
+	get_tree().current_scene = game
+	queue_free()
 
 
 func _show_settings() -> void:
@@ -136,6 +225,18 @@ func _show_settings() -> void:
 		slider.value = _settings.volumes[bus]
 		slider.value_changed.connect(_volume_changed.bind(bus, label))
 		sound.add_child(slider)
+	var scale_label := _text("Размер текста · %d%%" % roundi(_settings.text_scale * 100), 17, INK)
+	sound.add_child(scale_label)
+	var text_scale := HSlider.new()
+	text_scale.min_value = 0.90
+	text_scale.max_value = 1.15
+	text_scale.step = 0.05
+	text_scale.value = _settings.text_scale
+	text_scale.value_changed.connect(func(value: float) -> void:
+		_settings.set_text_scale(value)
+		scale_label.text = "Размер текста · %d%%" % roundi(value * 100)
+		_settings.save_settings())
+	sound.add_child(text_scale)
 	_status = _text("Выбери действие, затем нажми клавишу или кнопку мыши.", 15, DIM)
 	_panel.add_child(_status)
 	_menu_button(_panel, "Назад", _close_settings, Vector2(130, 42)).size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
@@ -195,6 +296,10 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		if settings_only:
 			settings_escaped.emit()
+		elif _page == "galaxy_setup":
+			_show_galaxy()
+		elif _page == "adventure_reset":
+			_show_adventure()
 		else:
 			_close_settings()
 
@@ -211,7 +316,7 @@ func _start(session: Run.Session, resume := false) -> void:
 func _text(value: String, font_size: int, color: Color) -> Label:
 	var label := Label.new()
 	label.text = value
-	label.add_theme_font_size_override("font_size", font_size)
+	_settings.control_font(label, font_size)
 	label.add_theme_color_override("font_color", color)
 	return label
 
@@ -221,12 +326,13 @@ func _menu_button(parent: Container, title: String, action: Callable, extent := 
 	button.text = title
 	button.custom_minimum_size = extent
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.add_theme_font_size_override("font_size", 18)
+	_settings.control_font(button, 18)
 	for state in ["normal", "hover", "pressed", "focus"]:
 		var style := StyleBoxFlat.new()
 		style.bg_color = Color("#122438") if state == "normal" else Color("#203c52")
 		style.border_color = Color("#365570") if state == "normal" else MINT
 		style.set_border_width_all(1)
+		style.set_corner_radius_all(5)
 		button.add_theme_stylebox_override(state, style)
 	button.pressed.connect(action)
 	parent.add_child(button)

@@ -22,6 +22,7 @@ var shooter: Physics.Body
 var mount := Vector2.ZERO
 var aim_offset := 0.0
 var target_body: Physics.Body
+var guidance_disabled := false
 var angle := 0.0
 var reach := 0.0
 var end := Vector2.ZERO
@@ -45,3 +46,9 @@ func launch(origin: Vector2, direction: Vector2) -> void:
 func advance(delta: float) -> void:
 	position += velocity * minf(delta, remaining)
 	remaining = maxf(0.0, remaining - delta)
+
+
+
+func disable_guidance() -> void:
+	target_body = null
+	guidance_disabled = true

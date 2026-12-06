@@ -1,9 +1,13 @@
 extends Node2D
 
+const ScanWindow = preload("res://ui/scan_window.gd")
+const ShipHud = preload("res://ui/ship_hud.gd")
 const Voyage = preload("res://flight/voyage_state.gd")
 const SpaceDisplay = preload("res://flight/space_display.gd")
 const DeckDisplay = preload("res://deck/deck_view.gd")
 const ComputerPanel = preload("res://ui/computer_panel.gd")
+const MarketPanel = preload("res://ui/market_panel.gd")
+const GalaxyStation = preload("res://ui/galaxy_station.gd")
 const AdventurePanel = preload("res://ui/adventure_panel.gd")
 const Training = preload("res://flight/training.gd")
 const SHOT_SOUND := preload("res://assets/audio/shot.wav")
@@ -15,8 +19,8 @@ const SHOT_SOUNDS := {
 	Voyage.WeaponProfile.Kind.RAIL: preload("res://assets/audio/rail_discharge.wav"),
 }
 
-enum Mode { FLIGHT, DECK, MAP }
-enum Session { CAMPAIGN, TRAINING, ARENA, ADVENTURE }
+enum Mode { FLIGHT, DECK, MAP, TACTICAL }
+enum Session { CAMPAIGN, TRAINING, ARENA, ADVENTURE, GALAXY }
 
 @onready var voyage: Voyage = $Voyage
 @onready var space: SpaceDisplay = $Space
@@ -24,6 +28,35 @@ enum Session { CAMPAIGN, TRAINING, ARENA, ADVENTURE }
 
 var session := Session.CAMPAIGN
 var continue_adventure := false
+var galaxy_world: Voyage.Galaxy
+var galaxy_ship := {}
+var _galaxy_station: GalaxyStation
+var _market: MarketPanel
+var _market_button: Button
+var _survey_button: Button
+var _station_button: Button
+var _ship_hud: ShipHud
+var _scan_window: ScanWindow
+var _mission_journal: PanelContainer
+var _mission_text: Label
+var _merchant_panel: PanelContainer
+var _merchant_offer: Label
+var _merchant_buy: Button
+var _merchant_sell: Button
+var _merchant_was_paused := false
+var _map_toolbar: HBoxContainer
+var _market_parent := false
+var _screen_history: Array[Mode] = []
+var _tactical_button: Button
+var _fleet_controls: Array[Control] = []
+var _fleet_group := 0
+var _fleet_groups: Array[Button] = []
+var _capture_select: OptionButton
+var _capture_button: Button
+var _galaxy_load: PanelContainer
+var _galaxy_slots: VBoxContainer
+var _galaxy_save_button: Button
+var _galaxy_save_status: Label
 var adventure_save_path := Voyage.Adventure.SAVE_PATH
 var _adventure_panel: AdventurePanel
 var _journal_button: Button
@@ -77,34 +110,40 @@ var _threat_system := -1
 
 
 func _ready() -> void:
-	_nav[Mode.DECK] = _button("Палуба", Vector2(500, 46), Vector2(128, 42), _navigate.bind(Mode.DECK), true)
-	_nav[Mode.MAP] = _button("Карта", Vector2(640, 46), Vector2(118, 42), _navigate.bind(Mode.MAP), true)
-	_space_pause = _button("Пауза", Vector2(768, 46), Vector2(174, 42), _toggle_pause)
-	_slow_button = _button("0,25×", Vector2(954, 46), Vector2(134, 42), _toggle_slow, true)
-	_action = _button("Стыковка", Vector2(816, 538), Vector2(252, 40), _interact)
-	_computer_button = _button("Бортовой компьютер", Vector2(32, 651), Vector2(226, 34), _open_computer)
-	_scan_button = _button("Сканер", Vector2(266, 651), Vector2(156, 34), _toggle_scan)
-	_scan_next = _button("Другая цель", Vector2(430, 651), Vector2(136, 34), _cycle_scan)
+	_ship_hud = ShipHud.new()
+	_ship_hud.voyage = voyage
+	_ship_hud.z_index = 2
+	add_child(_ship_hud)
+	_nav[Mode.DECK] = _button("Палуба", Vector2(494, 7), Vector2(128, 42), _navigate.bind(Mode.DECK), true)
+	_nav[Mode.MAP] = _button("Карта", Vector2(627, 7), Vector2(118, 42), _navigate.bind(Mode.MAP), true)
+	_space_pause = _button("Пауза", Vector2(750, 7), Vector2(174, 42), _toggle_pause)
+	_slow_button = _button("0,25×", Vector2(930, 7), Vector2(134, 42), _toggle_slow, true)
+	_action = _button("Стыковка", Vector2(846, 565), Vector2(252, 40), _interact)
+	_computer_button = _button("Бортовой компьютер", Vector2(429, 678), Vector2(226, 34), _open_computer)
+	_scan_button = _button("Сканер", Vector2(659, 678), Vector2(156, 34), _toggle_scan)
+	_scan_next = _button("Другая цель", Vector2(819, 678), Vector2(136, 34), _cycle_scan)
 	_weapon_select = OptionButton.new()
-	_weapon_select.position = Vector2(800, 651)
+	_weapon_select.position = Vector2(817, 525)
 	_weapon_select.size = Vector2(288, 34)
 	_weapon_select.focus_mode = Control.FOCUS_NONE
 	for profile in Voyage.TEST_WEAPONS:
 		_weapon_select.add_item(profile.title)
+	for title in Voyage.Relics.TITLES:
+		_weapon_select.add_item(title)
 	_weapon_select.item_selected.connect(voyage.select_test_weapon)
 	add_child(_weapon_select)
 	_build_test_panel()
 	_build_run_overlays()
 	_alert_scroll = ScrollContainer.new()
-	_alert_scroll.position = Vector2(32, 94)
-	_alert_scroll.size.x = 181.0
+	_alert_scroll.position = Vector2(15, 82)
+	_alert_scroll.size.x = 269.0
 	_alert_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_alert_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
 	_alert_scroll.z_index = 11
 	_alert_scroll.hide()
 	add_child(_alert_scroll)
 	_alert_stack = VBoxContainer.new()
-	_alert_stack.custom_minimum_size.x = 163.0
+	_alert_stack.custom_minimum_size.x = 36.0
 	_alert_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_alert_scroll.add_child(_alert_stack)
 	_alert_stack.minimum_size_changed.connect(_size_alerts)
@@ -131,6 +170,8 @@ func _ready() -> void:
 	voyage.weapon_fired.connect(_play_shot)
 	space.voyage = voyage
 	space.destination_selected.connect(_select_destination)
+	space.fleet_group_selected.connect(_select_fleet_group)
+	space.fleet_order_plotted.connect(_plot_fleet_order)
 	deck.reset_requested.connect(_reset)
 	voyage.changed.connect(_refresh)
 	voyage.defeat_started.connect(_show_defeat)
@@ -138,9 +179,12 @@ func _ready() -> void:
 	if session == Session.ADVENTURE:
 		voyage.adventure_save_path = adventure_save_path
 		voyage.start_adventure(continue_adventure)
+	if session == Session.GALAXY:
+		voyage.start_galaxy(galaxy_world, galaxy_ship)
 	if voyage.in_training:
 		_training = Training.new()
 		_training.reset(voyage)
+	_bindings.refresh_text_tree(self)
 	_apply_mode()
 
 
@@ -150,13 +194,29 @@ func _navigate(destination: Mode) -> void:
 	_close_modes()
 	voyage.scan_enemy = false
 	if mode == destination:
-		destination = Mode.FLIGHT
-	if mode == Mode.MAP:
+		_return_to_flight()
+		return
+	if destination in _screen_history:
+		_screen_history.resize(_screen_history.find(destination))
+	else:
+		_screen_history.append(mode)
+	_switch_screen(destination)
+
+
+func _back_screen() -> void:
+	var previous: Mode = Mode.FLIGHT if _screen_history.is_empty() else _screen_history.pop_back()
+	_switch_screen(previous)
+
+
+func _switch_screen(destination: Mode) -> void:
+	if mode in [Mode.MAP, Mode.TACTICAL] and destination not in [Mode.MAP, Mode.TACTICAL]:
 		_leave_map(destination)
 		return
-	if destination == Mode.MAP:
-		_paused_before_map = get_tree().paused
-		space.selected = -1
+	if destination in [Mode.MAP, Mode.TACTICAL]:
+		if mode not in [Mode.MAP, Mode.TACTICAL]:
+			_paused_before_map = get_tree().paused
+		if destination == Mode.MAP:
+			space.select_system(-1)
 		get_tree().paused = true
 	mode = destination
 	_apply_mode()
@@ -174,14 +234,16 @@ func _close_modes() -> void:
 	if _pause_overlay.visible:
 		_close_pause()
 	_close_journal()
+	_close_merchant()
 	_close_computer()
 	_close_hacking()
 
 
 func _return_to_flight() -> void:
+	_screen_history.clear()
 	_close_modes()
 	voyage.scan_enemy = false
-	if mode == Mode.MAP:
+	if mode in [Mode.MAP, Mode.TACTICAL]:
 		_leave_map(Mode.FLIGHT)
 	else:
 		mode = Mode.FLIGHT
@@ -192,10 +254,11 @@ func _apply_mode() -> void:
 	deck.visible = mode == Mode.DECK
 	space.visible = mode != Mode.DECK
 	space.map_open = mode == Mode.MAP
+	space.tactical_open = mode == Mode.TACTICAL
 	voyage.manual_control = mode == Mode.FLIGHT
 	for index in _nav:
 		_nav[index].set_pressed_no_signal(index == mode)
-	_action.visible = mode != Mode.DECK and not voyage.in_arena
+	_action.visible = mode in [Mode.FLIGHT, Mode.MAP] and not voyage.in_arena
 	_nav[Mode.MAP].disabled = voyage.in_arena or voyage.in_training
 	if not voyage.manual_control:
 		voyage.stop_laser()
@@ -213,35 +276,64 @@ func _refresh() -> void:
 	if crew_loss and deck.visible:
 		deck.queue_redraw()
 	space.refresh()
+	_ship_hud.visible = mode in [Mode.FLIGHT, Mode.DECK] and (not voyage.in_arena or mode == Mode.FLIGHT)
+	_ship_hud.show_speed = mode == Mode.FLIGHT
+	_ship_hud.queue_redraw()
+	if _merchant_panel.visible:
+		_refresh_merchant()
 	if voyage.deck != null:
 		_check_low_health()
 		_check_threats()
 		_refresh_security_controls()
-	_nav[Mode.DECK].text = _shortcut("Палуба", "toggle_deck")
-	_nav[Mode.MAP].text = _shortcut("Карта", "toggle_map")
-	_space_pause.text = _shortcut("Продолжить" if get_tree().paused and mode != Mode.MAP else "Пауза", "tactical_pause")
-	_slow_button.text = _shortcut("0,25×", "slow_time")
+	_set_shortcut(_nav[Mode.DECK], "Палуба", "toggle_deck")
+	_set_shortcut(_nav[Mode.MAP], "Карта", "toggle_map")
+	_set_shortcut(_space_pause, "Продолжить" if get_tree().paused and mode != Mode.MAP else "Пауза", "tactical_pause")
+	_set_shortcut(_slow_button, "0,25×", "slow_time")
 	_slow_button.set_pressed_no_signal(_slow_motion)
-	_computer_button.text = _shortcut("Бортовой компьютер", "toggle_computer")
-	_space_pause.disabled = mode == Mode.MAP
+	_slow_button.hide()
+	_set_shortcut(_computer_button, "Бортовой компьютер", "toggle_computer")
+	_space_pause.disabled = mode in [Mode.MAP, Mode.TACTICAL]
 	var lost := not voyage.battle_result.is_empty()
 	_defeat_panel.visible = lost and voyage.defeat_elapsed >= Voyage.DEFEAT_SECONDS
 	if _defeat_panel.visible:
 		_defeat_title.text = "Корпус разрушен" if voyage.defeat_hull else "Экипаж погиб"
-		_defeat_retry.text = "С сохранения" if voyage.adventure != null else "Заново"
-	_space_pause.disabled = lost or mode == Mode.MAP
+		_defeat_retry.text = "С сохранения" if voyage.adventure != null or galaxy_world != null else "Заново"
+	_space_pause.disabled = lost or mode in [Mode.MAP, Mode.TACTICAL]
 	_slow_button.disabled = lost
 	for index in _nav:
 		_nav[index].disabled = lost or (index == Mode.MAP and (voyage.in_arena or voyage.in_training))
-	_journal_button.visible = voyage.adventure != null and mode != Mode.DECK and not lost
-	_journal_button.text = _shortcut("Верфь" if voyage.docked and mode == Mode.FLIGHT else "Журнал", "toggle_journal")
+	_journal_button.visible = not voyage.in_arena and mode in [Mode.MAP, Mode.FLIGHT] and not lost
+	_refresh_fleet_controls(lost)
+	if _galaxy_station.visible:
+		_galaxy_station.present(voyage)
+	if _market.visible:
+		_market.present(voyage)
+	_market_button.visible = galaxy_world != null and voyage.has_galaxy_exchange() and mode == Mode.FLIGHT and not lost
+
+	_survey_button.visible = galaxy_world != null and mode == Mode.MAP and not lost and space.selected >= 0
+	_survey_button.disabled = not voyage.can_survey(space.selected)
+	_survey_button.tooltip_text = "" if not _survey_button.disabled else "Нужны сканер секторов в памяти и звезда в радиусе прыжка."
+	var journal_title := "Журнал"
+	if voyage.docked and mode == Mode.FLIGHT:
+		journal_title = "Верфь" if galaxy_world == null else "Журнал"
+	_set_shortcut(_journal_button, journal_title, "toggle_journal")
+	_station_button.visible = galaxy_world != null and voyage.station_access() and mode == Mode.FLIGHT and not lost
+	_map_toolbar.visible = galaxy_world != null and mode == Mode.MAP and not lost
+	var galaxy_map := galaxy_world != null and mode == Mode.MAP
+	_action.position = Vector2(924, 674) if galaxy_map else Vector2(846, 565)
+	_action.size = Vector2(176, 36) if galaxy_map else Vector2(252, 40)
+	_survey_button.position = Vector2(742, 674)
+	_survey_button.size = Vector2(176, 36)
+
 	_slot_button.visible = voyage.adventure != null and mode == Mode.FLIGHT and not lost
 	if _slot_button.visible:
-		_slot_button.text = _shortcut("%d · %s" % [voyage.adventure.equipped + 1, voyage.weapon.title], "cycle_weapon")
+		_set_shortcut(_slot_button, "%d · %s" % [voyage.adventure.equipped + 1, voyage.weapon.title], "cycle_weapon")
 	_computer_button.visible = mode == Mode.FLIGHT and not lost
 	_scan_button.visible = mode == Mode.FLIGHT and not lost and voyage.scanner_available() and is_instance_valid(voyage.enemy)
-	_scan_button.text = _shortcut("Скрыть сканер" if voyage.scan_enemy else "Сканер", "toggle_scanner")
-	_scan_next.visible = _scan_button.visible and voyage.scan_enemy and voyage.enemies.size() > 1
+	_set_shortcut(_scan_button, "Скрыть сканер" if voyage.scan_enemy else "Сканер", "toggle_scanner")
+	_scan_window.visible = _scan_button.visible and voyage.scan_enemy
+	_scan_window.queue_redraw()
+	_scan_next.visible = _scan_window.visible and voyage.enemies.size() > 1
 	_test_panel.visible = mode == Mode.FLIGHT and voyage.in_arena and not lost
 	_weapon_select.visible = _test_panel.visible
 	_weapon_select.select(voyage.test_weapon)
@@ -251,43 +343,90 @@ func _refresh() -> void:
 	_spawn_swarm.disabled = _spawn_drill.disabled
 	_spawn_interceptor.disabled = _spawn_drill.disabled
 	_clear_targets.disabled = voyage.enemies.is_empty() and voyage.drones.is_empty() and voyage.projectiles.is_empty() and voyage.wrecks.is_empty()
-	_action.visible = mode != Mode.DECK and not voyage.in_arena and not lost
-	if mode == Mode.DECK or lost:
+	_action.visible = mode in [Mode.FLIGHT, Mode.MAP] and not voyage.in_arena and not lost
+	if mode in [Mode.DECK, Mode.TACTICAL] or lost:
 		return
+	_action.tooltip_text = ""
 	if mode == Mode.MAP:
-		_action.text = _shortcut("Прыжок", "confirm_jump")
-		_action.disabled = not voyage.jump_blocker(space.selected).is_empty()
+		_set_shortcut(_action, "Прыжок", "confirm_jump")
+		var plotting := voyage.jump_target >= 0 or not voyage.jump_route.is_empty()
+		if plotting:
+			_action.text = "Прервать маршрут"
+		elif space.plotted.size() > 1:
+			_set_shortcut(_action, "Лететь по маршруту", "confirm_jump")
+		_action.disabled = not plotting and not space.can_depart()
 	else:
+		if voyage.jump_target >= 0 or not voyage.jump_route.is_empty():
+			_action.text = "Прервать маршрут"
+			_action.disabled = get_tree().paused
+			return
+		if voyage.merchant_contact():
+			_set_shortcut(_action, "Связаться с торговцем", "dock_ship")
+			_action.disabled = get_tree().paused
+			return
+		if voyage.expedition_contact() >= 0:
+			_set_shortcut(_action, "Обследовать", "dock_ship")
+			_action.disabled = get_tree().paused
+			return
+		if voyage.station_loot_available():
+			_set_shortcut(_action, "Собрать добычу", "dock_ship")
+			_action.disabled = get_tree().paused
+			return
+		if voyage.beacon_available():
+			_set_shortcut(_action, "Ожидаем ответа" if voyage.beacon_remaining > 0.0 else "Аварийный маяк", "dock_ship")
+			_action.disabled = get_tree().paused or voyage.beacon_remaining > 0.0
+			return
 		if voyage.docking_time > 0.0:
 			_action.text = "Идёт стыковка"
 		else:
-			_action.text = _shortcut("Отстыковка" if voyage.docked else "Стыковка", "dock_ship")
+			_set_shortcut(_action, "Отстыковка" if voyage.docked else "Стыковка", "dock_ship")
 		var item := voyage.salvage_contact()
 		if item != null:
-			_action.text = _shortcut("Подобрать", "dock_ship")
+			_set_shortcut(_action, "Подобрать", "dock_ship")
 			_action.disabled = get_tree().paused or voyage.velocity.length() > Voyage.Adventure.PICKUP_SPEED
 		else:
-			_action.disabled = get_tree().paused or not voyage.dock_blocker().is_empty()
+			var blocker := voyage.dock_blocker()
+			if not blocker.is_empty():
+				_action.tooltip_text += "\n" + blocker
+			_action.disabled = get_tree().paused or not blocker.is_empty()
 
 
 func _select_destination(destination: int) -> void:
 	if mode == Mode.MAP:
-		space.selected = destination
+		space.select_system(destination)
 		_refresh()
 
 
 func _interact() -> void:
-	if _adventure_panel.visible or _computer_panel.visible or _pause_overlay.visible:
+	if _merchant_panel.visible:
+		_close_merchant()
 		return
-	if mode == Mode.MAP:
-		if voyage.jump(space.selected):
+	if _galaxy_station.visible and _galaxy_station.expedition_site >= 0:
+		_close_journal()
+		return
+	if _adventure_panel.visible or _galaxy_station.visible or _market.visible or _mission_journal.visible or _computer_panel.visible or _pause_overlay.visible:
+		return
+	if voyage.jump_target >= 0 or not voyage.jump_route.is_empty():
+		voyage.cancel_jump()
+	elif mode == Mode.MAP:
+		if voyage.request_jump(space.selected, space.plotted):
+			_screen_history.clear()
 			_leave_map(Mode.FLIGHT)
 	elif mode == Mode.FLIGHT and not get_tree().paused:
-		voyage.interact()
+		if voyage.merchant_contact():
+			_open_merchant()
+			return
+		var site := voyage.expedition_contact()
+		if site >= 0:
+			_open_galaxy_panel(false, site)
+		else:
+			voyage.interact()
 
 
 func _toggle_pause() -> void:
-	if mode != Mode.MAP and voyage.battle_result.is_empty() and not _adventure_panel.visible and not _computer_panel.visible and not _hack_panel.visible and not _pause_overlay.visible:
+	if mode not in [Mode.MAP, Mode.TACTICAL] and voyage.battle_result.is_empty() and not _adventure_panel.visible and not _computer_panel.visible and not _hack_panel.visible and not _pause_overlay.visible \
+			and not _galaxy_station.visible and not _mission_journal.visible and not _market.visible \
+			and not _merchant_panel.visible:
 		get_tree().paused = not get_tree().paused
 		if get_tree().paused:
 			voyage.stop_laser()
@@ -305,8 +444,47 @@ func _build_run_overlays() -> void:
 	_computer_panel.dismissed.connect(_close_computer)
 	_computer_panel.hide()
 	add_child(_computer_panel)
-	_journal_button = _button("Журнал", Vector2(594, 651), Vector2(162, 34), _open_journal)
-	_slot_button = _button("", Vector2(770, 651), Vector2(318, 34), voyage.cycle_weapon)
+	_journal_button = _button("Журнал", Vector2(429, 638), Vector2(190, 34), _open_journal)
+	_survey_button = _button("Сканировать сектор", Vector2(816, 491), Vector2(252, 37), _survey_sector)
+	_survey_button.hide()
+	_station_button = _button("Станция", Vector2(624, 638), Vector2(150, 34), _open_station)
+	_map_toolbar = HBoxContainer.new()
+	_map_toolbar.position = Vector2(16, 674)
+	_map_toolbar.add_theme_constant_override("separation", 6)
+	add_child(_map_toolbar)
+	for item in [["−", func() -> void: space.change_map_zoom(-1)], ["+", func() -> void: space.change_map_zoom(1)],
+			["Обзор", space.reset_map_zoom]]:
+		var control := _button(item[0], Vector2.ZERO, Vector2(80, 36), item[1])
+		control.custom_minimum_size = Vector2(80, 36)
+		control.reparent(_map_toolbar, false)
+	_map_toolbar.hide()
+	_galaxy_station = GalaxyStation.new()
+	_galaxy_station.position = Vector2(128, 99)
+	_galaxy_station.size = Vector2(864, 491)
+	_galaxy_station.z_index = 10
+	_galaxy_station.add_theme_stylebox_override("panel", _overlay_style())
+	_galaxy_station.dismissed.connect(_close_journal)
+	_galaxy_station.service_requested.connect(voyage.buy_station_service)
+	_galaxy_station.delivery_turned_in.connect(voyage.turn_in_galaxy_delivery)
+	_galaxy_station.delivery_cancelled.connect(voyage.cancel_galaxy_delivery)
+	_galaxy_station.expedition_resolved.connect(voyage.resolve_expedition)
+	_galaxy_station.scientist_consulted.connect(voyage.consult_scientist)
+	_galaxy_station.fleet_hired.connect(voyage.hire_fleet)
+	_galaxy_station.good_traded.connect(voyage.trade_galaxy_good)
+	_galaxy_station.hide()
+	add_child(_galaxy_station)
+	_galaxy_station.market_opened.connect(_open_market)
+	_market = MarketPanel.new()
+	_market.position = Vector2(40, 77)
+	_market.size = Vector2(1040, 566)
+	_market.z_index = 10
+	_market.add_theme_stylebox_override("panel", _overlay_style())
+	_market.dismissed.connect(_close_market)
+	_market.order_placed.connect(voyage.trade_galaxy_share)
+	_market.hide()
+	add_child(_market)
+	_market_button = _button("Биржа", Vector2(778, 638), Vector2(120, 34), _open_market)
+	_slot_button = _button("", Vector2(778, 638), Vector2(318, 34), voyage.cycle_weapon)
 	_slot_button.tooltip_text = "Сменить активное орудие"
 	_adventure_panel = AdventurePanel.new()
 	_adventure_panel.position = Vector2(54, 111)
@@ -335,7 +513,200 @@ func _build_run_overlays() -> void:
 	menu.reparent(content, false)
 	menu.custom_minimum_size.y = 34
 	_defeat_panel.hide()
+	_scan_window = ScanWindow.new()
+	_scan_window.position = Vector2(43, 360)
+	_scan_window.size = Vector2(344, 210)
+	_scan_window.z_index = 8
+	_scan_window.voyage = voyage
+	_scan_window.hide()
+	add_child(_scan_window)
+	_build_mission_journal()
+	_build_merchant_panel()
+	_build_fleet_controls()
 	_build_pause()
+	if session == Session.GALAXY:
+		_build_galaxy_load()
+
+
+func _build_merchant_panel() -> void:
+	_merchant_panel = PanelContainer.new()
+	_merchant_panel.position = Vector2(310, 202)
+	_merchant_panel.size = Vector2(500, 247)
+	_merchant_panel.z_index = 10
+	_merchant_panel.add_theme_stylebox_override("panel", _overlay_style())
+	add_child(_merchant_panel)
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 9)
+	_merchant_panel.add_child(rows)
+	_label("Торговый транспорт", Vector2.ZERO, 23, rows)
+	_merchant_offer = Label.new()
+	rows.add_child(_merchant_offer)
+	_merchant_buy = _button("Купить", Vector2.ZERO, Vector2.ZERO, voyage.trade_merchant.bind(true))
+	_merchant_sell = _button("Продать", Vector2.ZERO, Vector2.ZERO, voyage.trade_merchant.bind(false))
+	var close := _button("Закрыть", Vector2.ZERO, Vector2.ZERO, _close_merchant)
+	for button in [_merchant_buy, _merchant_sell, close]:
+		button.reparent(rows, false)
+		button.custom_minimum_size.y = 36
+	_merchant_panel.hide()
+
+
+func _open_merchant() -> void:
+	if _merchant_panel.visible:
+		_close_merchant()
+		return
+	_merchant_was_paused = get_tree().paused
+	get_tree().paused = true
+	voyage.stop_laser()
+	_refresh_merchant()
+	_merchant_panel.show()
+
+
+func _refresh_merchant() -> void:
+	if not voyage.merchant_contact():
+		_merchant_buy.disabled = true
+		_merchant_sell.disabled = true
+		return
+	var world := voyage.galaxy
+	var offer := voyage.merchant_state
+	var cargo := world.economy.cargo
+	var price := voyage.merchant_price()
+	_merchant_offer.text = "%s · в наличии %d · у вас %d · баланс %d \uE000" % [
+		Voyage.Galaxy.Economy.GOODS[offer.good], offer.stock, cargo[offer.good], world.credits]
+	var shipment: Dictionary = offer.shipment
+	if not shipment.is_empty():
+		_merchant_offer.text += "\nПоставка · %s → %s" % [
+			voyage.system_data(shipment.source).name, voyage.system_data(shipment.target).name]
+	if voyage._port_protects(voyage.merchant.position):
+		_merchant_offer.text += "\nВ зоне охраны станции"
+	_merchant_buy.text = "Купить за %d \uE000" % price
+	_merchant_sell.text = "Продать за %d \uE000" % (price - 4)
+	_merchant_buy.disabled = offer.stock <= 0 or world.credits < price or world.economy.cargo_used() >= Voyage.Galaxy.Economy.CARGO_LIMIT
+	_merchant_sell.disabled = cargo[offer.good] <= 0
+
+
+func _close_merchant() -> void:
+	if not _merchant_panel.visible:
+		return
+	_merchant_panel.hide()
+	get_tree().paused = _merchant_was_paused
+	_refresh()
+
+
+func _build_mission_journal() -> void:
+	_mission_journal = PanelContainer.new()
+	_mission_journal.position = Vector2(296, 177)
+	_mission_journal.size = Vector2(528, 294)
+	_mission_journal.z_index = 10
+	_mission_journal.add_theme_stylebox_override("panel", _overlay_style())
+	add_child(_mission_journal)
+	var rows := VBoxContainer.new()
+	_mission_journal.add_child(rows)
+	_label("Журнал рейса", Vector2.ZERO, 23, rows)
+	_mission_text = Label.new()
+	_mission_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mission_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rows.add_child(_mission_text)
+	var close := _button("Закрыть", Vector2.ZERO, Vector2.ZERO, _close_journal)
+	close.reparent(rows, false)
+	close.custom_minimum_size.y = 36
+	_mission_journal.hide()
+
+
+func _open_market() -> void:
+	if _market.visible:
+		_close_market()
+		return
+	if not voyage.has_galaxy_exchange():
+		return
+	_market_parent = _galaxy_station.visible
+	if _market_parent:
+		_galaxy_station.hide()
+	else:
+		_close_modes()
+		_adventure_was_paused = get_tree().paused
+	get_tree().paused = true
+	voyage.stop_laser()
+	_market.present(voyage)
+	_market.show()
+
+
+func _close_market() -> void:
+	if _market_parent:
+		_market.hide()
+		_market_parent = false
+		_galaxy_station.present(voyage)
+		_galaxy_station.show()
+	else:
+		_close_journal()
+
+
+func _build_fleet_controls() -> void:
+	_tactical_button = _button("Тактическая карта", Vector2(930, 7), Vector2(173, 42), _navigate.bind(Mode.TACTICAL))
+	for index in 2:
+		var button := _button("Группа %d" % (index + 1), Vector2(24 + 128 * index, 661), Vector2(122, 34),
+			_select_fleet_group.bind(index), true)
+		_fleet_groups.append(button)
+		_fleet_controls.append(button)
+	_fleet_controls.append(_button("Приказ: сопровождать", Vector2(280, 661), Vector2(252, 37), _recall_fleet))
+	_capture_select = OptionButton.new()
+	_capture_select.position = Vector2(551, 661)
+	_capture_select.size = Vector2(252, 38)
+	add_child(_capture_select)
+	_capture_button = _button("Передать станцию", Vector2(818, 661), Vector2(252, 42), _transfer_station)
+	_fleet_controls.append(_capture_select)
+	_fleet_controls.append(_capture_button)
+
+
+func _refresh_fleet_controls(lost: bool) -> void:
+	_tactical_button.visible = (galaxy_world != null or voyage.in_arena) and mode != Mode.DECK and not lost
+	_tactical_button.text = "Закрыть тактическую карту" if mode == Mode.TACTICAL else "Тактическая карта"
+	for control in _fleet_controls:
+		control.visible = (galaxy_world != null or voyage.in_arena) and mode == Mode.TACTICAL and not lost
+	if mode != Mode.TACTICAL:
+		return
+	for index in _fleet_groups.size():
+		var count := 0
+		for state in voyage.fleet_roster():
+			if state.group == index:
+				count += 1
+		_fleet_groups[index].text = "Группа %d · %d" % [index + 1, count]
+		_fleet_groups[index].set_pressed_no_signal(index == _fleet_group)
+	_fleet_controls[2].disabled = voyage.allies.is_empty()
+	var recipients := voyage.capture_recipients()
+	var remembered := _capture_select.get_selected_id()
+	_capture_select.clear()
+	for owner in recipients:
+		_capture_select.add_item(Voyage.Galaxy.EMPIRES[owner], owner)
+	if remembered in recipients:
+		_capture_select.select(recipients.find(remembered))
+	elif not recipients.is_empty():
+		_capture_select.select(0)
+	_capture_select.visible = not recipients.is_empty()
+	_capture_button.visible = _capture_select.visible
+
+
+func _select_fleet_group(group: int) -> void:
+	_fleet_group = group
+	space.fleet_group = group
+	_refresh()
+
+
+func _plot_fleet_order(point: Vector2) -> void:
+	if mode != Mode.TACTICAL or voyage.allies.is_empty():
+		return
+	var target := voyage._fleet_target(point)
+	if target != null:
+		voyage.order_fleet(_fleet_group, Voyage.FleetOrder.ATTACK, target.position)
+	else:
+		voyage.order_fleet(_fleet_group, Voyage.FleetOrder.MOVE, point)
+
+
+func _recall_fleet() -> void:
+	voyage.order_fleet(_fleet_group, Voyage.FleetOrder.ESCORT)
+
+
+func _transfer_station() -> void:
+	voyage.transfer_station(_capture_select.get_selected_id())
 
 
 func _build_pause() -> void:
@@ -360,17 +731,83 @@ func _build_pause() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 26)
 	buttons.add_child(title)
-	for item in [
+	var entries := [
 		["Продолжить [Esc]", _close_pause],
-		["Загрузить" if session == Session.ADVENTURE else "Сброс", _reset],
+		["Загрузить" if session in [Session.ADVENTURE, Session.GALAXY] else "Сброс", _reset],
 		["Настройки", _open_settings],
 		["Главное меню", _return_to_menu],
 		["Выйти из игры", get_tree().quit],
-	]:
+	]
+	if session == Session.GALAXY:
+		entries.insert(1, ["Сохранить", _save_galaxy])
+	for item in entries:
 		var button := _button(item[0], Vector2.ZERO, Vector2.ZERO, item[1])
 		button.custom_minimum_size.y = 42
 		button.reparent(buttons, false)
+		if session == Session.GALAXY and item[0] == "Сохранить":
+			_galaxy_save_button = button
+	if session == Session.GALAXY:
+		_galaxy_save_status = Label.new()
+		_galaxy_save_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		buttons.add_child(_galaxy_save_status)
 	_pause_overlay.hide()
+
+
+func _build_galaxy_load() -> void:
+	_galaxy_load = PanelContainer.new()
+	_galaxy_load.position = Vector2(180, 130)
+	_galaxy_load.size = Vector2(760, 420)
+	_galaxy_load.z_index = 21
+	_galaxy_load.add_theme_stylebox_override("panel", _overlay_style())
+	add_child(_galaxy_load)
+	var content := VBoxContainer.new()
+	_galaxy_load.add_child(content)
+	var heading := Label.new()
+	heading.text = "Сохранения партии"
+	heading.add_theme_font_size_override("font_size", 25)
+	content.add_child(heading)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.y = 300
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	content.add_child(scroll)
+	_galaxy_slots = VBoxContainer.new()
+	_galaxy_slots.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_galaxy_slots)
+	var back := _button("Назад", Vector2.ZERO, Vector2.ZERO, _galaxy_load.hide)
+	back.reparent(content, false)
+	back.custom_minimum_size.y = 36
+	_galaxy_load.hide()
+
+
+func _save_galaxy() -> void:
+	var result := voyage.save_galaxy()
+	_galaxy_save_status.text = "Партия сохранена." if result == OK else "Ошибка сохранения: %s" % error_string(result)
+
+
+func _show_galaxy_load() -> void:
+	for child in _galaxy_slots.get_children():
+		_galaxy_slots.remove_child(child)
+		child.queue_free()
+	for saved in Voyage.Galaxy.slots(galaxy_world.party):
+		var button := _button(Voyage.Galaxy.slot_label(saved), Vector2.ZERO, Vector2.ZERO, _load_galaxy.bind(saved))
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		button.tooltip_text = button.text
+		button.reparent(_galaxy_slots, false)
+		button.custom_minimum_size.y = 39
+	_galaxy_load.show()
+
+
+func _load_galaxy(saved: Dictionary) -> void:
+	get_tree().paused = false
+	var game: Node2D = load("res://flight/run.tscn").instantiate()
+	game.session = Session.GALAXY
+	var world := Voyage.Galaxy.new()
+	world.restore_world(saved)
+	game.galaxy_world = world
+	game.galaxy_ship = saved.ship
+	get_tree().root.add_child(game)
+	get_tree().current_scene = game
+	queue_free()
 
 
 func _resize_pause() -> void:
@@ -382,6 +819,9 @@ func _resize_pause() -> void:
 
 
 func _open_pause() -> void:
+	if galaxy_world != null:
+		_galaxy_save_status.text = voyage.galaxy_save_blocker()
+		_galaxy_save_button.disabled = not _galaxy_save_status.text.is_empty()
 	_pause_was_paused = get_tree().paused
 	get_tree().paused = true
 	voyage.stop_laser()
@@ -402,7 +842,7 @@ func _open_settings() -> void:
 	_settings_overlay.set("settings_only", true)
 	_settings_overlay.z_index = 21
 	_settings_overlay.connect("settings_closed", _close_settings)
-	_settings_overlay.connect("settings_escaped", _return_to_flight)
+	_settings_overlay.connect("settings_escaped", _close_settings)
 	add_child(_settings_overlay)
 	_settings_overlay.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	_resize_pause()
@@ -423,7 +863,48 @@ func _overlay_style() -> StyleBoxFlat:
 	return style
 
 
+func _survey_sector() -> void:
+	if not _galaxy_station.visible:
+		voyage.survey_system(space.selected)
+
+
+func _open_station() -> void:
+	if _galaxy_station.visible and _galaxy_station.station_mode:
+		_close_journal()
+		return
+	if not voyage.station_access():
+		return
+	_close_modes()
+	_open_galaxy_panel(true)
+
+
+func _open_galaxy_panel(at_station: bool, site := -1) -> void:
+	_adventure_was_paused = get_tree().paused
+	get_tree().paused = true
+	voyage.stop_laser()
+	_galaxy_station.open(voyage, at_station, site)
+
+
 func _open_journal() -> void:
+	if _galaxy_station.visible and not _galaxy_station.station_mode and _galaxy_station.expedition_site < 0 \
+			or _adventure_panel.visible or _mission_journal.visible:
+		_close_journal()
+		return
+	_close_modes()
+	if galaxy_world != null:
+		if _galaxy_station.visible or not voyage.battle_result.is_empty():
+			return
+		_open_galaxy_panel(false)
+		return
+	if voyage.adventure == null and not voyage.in_arena and not _mission_journal.visible:
+		_adventure_was_paused = get_tree().paused
+		get_tree().paused = true
+		voyage.stop_laser()
+		_mission_text.text = voyage.mission_line()
+		if not voyage.in_training:
+			_mission_text.text += "\n\nНа карте выберите систему, прыгните к станции и сбавьте скорость для стыковки."
+		_mission_journal.show()
+		return
 	if voyage.adventure == null or _adventure_panel.visible or not voyage.battle_result.is_empty():
 		return
 	_adventure_was_paused = get_tree().paused
@@ -433,9 +914,13 @@ func _open_journal() -> void:
 
 
 func _close_journal() -> void:
-	if not _adventure_panel.visible:
+	if not _adventure_panel.visible and not _galaxy_station.visible and not _market.visible and not _mission_journal.visible:
 		return
 	_adventure_panel.hide()
+	_mission_journal.hide()
+	_galaxy_station.hide()
+	_market.hide()
+	_market_parent = false
 	get_tree().paused = _adventure_was_paused
 	_refresh()
 
@@ -444,17 +929,20 @@ func _show_defeat() -> void:
 	_close_modes()
 	get_tree().paused = false
 	if voyage.defeat_hull or mode != Mode.DECK:
+		_screen_history.clear()
 		mode = Mode.FLIGHT
 	_apply_mode()
 
 
 func _open_computer() -> void:
-	if _computer_panel.visible or _adventure_panel.visible or _pause_overlay.visible:
+	if _computer_panel.visible:
+		_close_computer()
 		return
+	_close_modes()
 	_computer_was_paused = get_tree().paused
 	get_tree().paused = true
 	voyage.stop_laser()
-	_computer_panel.present(voyage.computer)
+	_computer_panel.present(voyage.computer, galaxy_world != null)
 	_refresh()
 
 
@@ -500,6 +988,11 @@ func _build_test_panel() -> void:
 	_test_slider(373, 0.5, 3.0, true)
 	_test_thrust_value = _label("Тяга  1.00×", Vector2(816, 410), 15, _test_panel)
 	_test_slider(440, 0.25, 2.0, false)
+	_test_button("+ Союзные истребители", Vector2(816, 471), Vector2(252, 29),
+		voyage.add_test_fleet.bind(Voyage.Opponent.FIGHTER))
+	_test_button("+ Союзные ракетчики", Vector2(816, 503), Vector2(252, 29),
+		voyage.add_test_fleet.bind(Voyage.Opponent.MISSILE_FIGHTER))
+	_weapon_select.position.y = 570
 	_update_test_physics_labels()
 
 
@@ -510,7 +1003,7 @@ func _build_security_controls() -> void:
 	_recruit_role.select(Voyage.DeckSimulation.FIGHTER)
 	_hire_test_crew = _button("Нанять", Vector2(242, 683), Vector2(100, 28), _hire_on_range)
 	_remove_test_crew = _button("Удалить выбранного", Vector2(352, 683), Vector2(194, 28), _remove_on_range)
-	_hack_button = _button("Взлом систем", Vector2(888, 678), Vector2(200, 34), _open_hacking)
+	_hack_button = _button("Взлом систем", Vector2(803, 529), Vector2(200, 34), _open_hacking)
 	_hack_panel = HackingPanel.new()
 	_hack_panel.z_index = 18
 	add_child(_hack_panel)
@@ -554,7 +1047,10 @@ func _refresh_security_controls() -> void:
 
 
 func _open_hacking() -> void:
-	if _hack_panel.visible or not voyage.deck.has_hacker():
+	if _hack_panel.visible:
+		_close_hacking()
+		return
+	if not voyage.deck.has_hacker():
 		return
 	_close_modes()
 	_hack_was_paused = get_tree().paused
@@ -624,8 +1120,9 @@ func _label(value: String, at: Vector2, font_size: int, parent: Node) -> Label:
 	return label
 
 
-func _shortcut(title: String, action: String) -> String:
-	return "%s [%s]" % [title, _bindings.key_label(action)]
+func _set_shortcut(button: Button, title: String, action: String) -> void:
+	button.text = title
+	button.tooltip_text = "%s · %s" % [title, _bindings.key_label(action)]
 
 
 func _show_alert(tile: Vector2i, breach: bool, message: String) -> void:
@@ -671,27 +1168,49 @@ func _notify(message: String, key := "", active := Callable()) -> void:
 			return
 	var line := Label.new()
 	line.text = message
-	line.custom_minimum_size.x = 147.0
-	line.add_theme_font_size_override("font_size", 14)
-	line.add_theme_color_override("font_color", Color("#ffbb91"))
+	line.position = Vector2(36, 7)
+	line.size = Vector2(211, 38)
+	line.modulate.a = 0.0
+	line.add_theme_font_size_override("font_size", 13)
+	line.add_theme_color_override("font_color", Color("#ffcfaa"))
 	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var panel := PanelContainer.new()
+	var panel := Panel.new()
+	panel.custom_minimum_size = Vector2(36, 39)
+	panel.clip_contents = true
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	panel.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	panel.tooltip_text = "Щёлкните, чтобы скрыть оповещение"
 	panel.add_to_group("alert_panels")
 	panel.gui_input.connect(_dismiss_alert.bind(key))
-	var outline := _style(Color("#142334"), Color("#6a5053"))
-	for side in [SIDE_LEFT, SIDE_RIGHT]:
-		outline.set_content_margin(side, 8.0)
-	for side in [SIDE_TOP, SIDE_BOTTOM]:
-		outline.set_content_margin(side, 4.0)
+	var outline := _style(Color(0.067, 0.112, 0.174, 0.93), Color("#945d5b"))
+	outline.set_corner_radius_all(7)
 	panel.add_theme_stylebox_override("panel", outline)
+	var icon := Label.new()
+	icon.text = "!" if key.begins_with("threat") else ("✚" if key.begins_with("crew") else "◈")
+	icon.position = Vector2(11, 6)
+	icon.add_theme_color_override("font_color", Color("#ffbb91"))
+	icon.add_theme_font_size_override("font_size", 18)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(icon)
 	panel.add_child(line)
+	panel.mouse_entered.connect(_expand_alert.bind(panel, line, true))
+	panel.mouse_exited.connect(_expand_alert.bind(panel, line, false))
 	_alert_stack.add_child(panel)
 	_alerts.append({"key": key, "text": message, "node": panel, "label": line, "active": active})
 	_size_alerts()
+
+
+func _expand_alert(panel: Panel, line: Label, expanded: bool) -> void:
+	var previous: Variant = panel.get_meta("hover_tween", null)
+	if previous is Tween and previous.is_valid():
+		previous.kill()
+	var height := maxf(39.0, line.get_line_count() * 18.0 + 14.0)
+	var tween := panel.create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	panel.set_meta("hover_tween", tween)
+	tween.tween_property(panel, "custom_minimum_size:x", 255.0 if expanded else 36.0, 0.18)
+	tween.tween_property(panel, "custom_minimum_size:y", height if expanded else 39.0, 0.18)
+	tween.tween_property(line, "modulate:a", 1.0 if expanded else 0.0, 0.15)
 
 
 func _size_alerts() -> void:
@@ -723,7 +1242,7 @@ func _remove_alert(index: int) -> void:
 func _check_low_health() -> void:
 	for member in voyage.deck.crew:
 		if member.health > 0.0 and member.health_ratio() <= 0.30:
-			_notify("%s · мало здоровья (%d HP)" % [member.title, ceili(member.health)], "crew:%d" % member.get_instance_id(),
+			_notify("%s · мало здоровья" % member.title, "crew:%d" % member.get_instance_id(),
 				func() -> bool: return member in voyage.deck.crew and member.health > 0.0 and member.health_ratio() <= 0.30)
 
 
@@ -735,7 +1254,7 @@ func _check_threats() -> void:
 	if threat and not _threat_announced and voyage.battle_result.is_empty():
 		_threat_announced = true
 		get_tree().paused = true
-		if mode == Mode.MAP:
+		if mode in [Mode.MAP, Mode.TACTICAL]:
 			_paused_before_map = true
 		_notify("Противники обнаружены", "threat:%d" % _threat_system, _threat_active.bind(_threat_system))
 
@@ -792,6 +1311,9 @@ func _toggle_arena() -> void:
 
 
 func _reset() -> void:
+	if session == Session.GALAXY:
+		_show_galaxy_load()
+		return
 	get_tree().paused = false
 	mode = Mode.FLIGHT
 	_paused_before_map = false
@@ -822,14 +1344,7 @@ func _input(event: InputEvent) -> void:
 		return
 	var is_key: bool = event is InputEventKey and event.pressed and not event.echo
 	if is_key and event.physical_keycode == KEY_ESCAPE:
-		if is_instance_valid(_settings_overlay):
-			_return_to_flight()
-			get_viewport().set_input_as_handled()
-			return
-		if mode != Mode.FLIGHT or _adventure_panel.visible or _computer_panel.visible or _hack_panel.visible or _pause_overlay.visible or voyage.scan_enemy:
-			_return_to_flight()
-		elif voyage.battle_result.is_empty():
-			_open_pause()
+		_back_one_level()
 		get_viewport().set_input_as_handled()
 		return
 	var unobstructed_mouse: bool = event is InputEventMouseButton and event.pressed and (event.button_index > MOUSE_BUTTON_MIDDLE or not _over_interface())
@@ -841,8 +1356,33 @@ func _input(event: InputEvent) -> void:
 			return
 
 
+func _back_one_level() -> void:
+	if is_instance_valid(_galaxy_load) and _galaxy_load.visible:
+		_galaxy_load.hide()
+	elif is_instance_valid(_settings_overlay):
+		_close_settings()
+	elif _merchant_panel.visible:
+		_close_merchant()
+	elif _market.visible:
+		_close_market()
+	elif _galaxy_station.visible or _adventure_panel.visible or _mission_journal.visible:
+		_close_journal()
+	elif _computer_panel.visible:
+		_close_computer()
+	elif _hack_panel.visible:
+		_close_hacking()
+	elif _pause_overlay.visible:
+		_close_pause()
+	elif voyage.scan_enemy:
+		_toggle_scan()
+	elif mode != Mode.FLIGHT:
+		_back_screen()
+	elif voyage.battle_result.is_empty():
+		_open_pause()
+
+
 func _over_interface() -> bool:
-	if _hack_panel.visible:
+	if _hack_panel.visible or _scan_window.visible and _scan_window.get_rect().has_point(get_global_mouse_position()):
 		return true
 	var hovered := get_viewport().gui_get_hovered_control()
 	while is_instance_valid(hovered):
@@ -861,17 +1401,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("toggle_map", false, true):
 		_navigate(Mode.MAP)
 	elif event.is_action_pressed("toggle_journal", false, true):
-		if _adventure_panel.visible:
-			_close_journal()
-		else:
-			_close_modes()
-			_open_journal()
+		_open_journal()
 	elif event.is_action_pressed("toggle_computer", false, true):
-		if _computer_panel.visible:
-			_close_computer()
-		else:
-			_close_modes()
-			_open_computer()
+		_open_computer()
 	elif event.is_action_pressed("toggle_scanner", false, true):
 		_close_modes()
 		if mode != Mode.FLIGHT:
@@ -887,7 +1419,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_interact()
 	elif event.is_action_pressed("confirm_jump", false, true) and mode == Mode.MAP:
 		_interact()
-	elif event is InputEventMouseButton and mode == Mode.FLIGHT and not get_tree().paused and SpaceDisplay.FIELD.has_point(event.position) \
+	elif event is InputEventMouseButton and mode == Mode.FLIGHT and not get_tree().paused and SpaceDisplay.GALAXY_FIELD.has_point(event.position) \
 			and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		var step := 1 if event.button_index == MOUSE_BUTTON_WHEEL_DOWN else -1
 		voyage.set_computer("zoom", clampi(voyage.computer.levels.zoom + step, 0, 2))
@@ -904,7 +1436,7 @@ func _button(title: String, at: Vector2, size: Vector2, callback: Callable, togg
 	button.focus_mode = Control.FOCUS_NONE
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.toggle_mode = toggle
-	button.add_theme_font_size_override("font_size", 16)
+	_bindings.control_font(button, 16)
 	button.add_theme_stylebox_override("normal", _style(Color("#101e2e"), Color("#30465c")))
 	button.add_theme_stylebox_override("hover", _style(Color("#20374c"), Color("#78ead0")))
 	button.add_theme_stylebox_override("pressed", _style(Color("#213c50"), Color("#78ead0")))

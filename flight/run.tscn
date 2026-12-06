@@ -22,10 +22,10 @@ script = ExtResource("3")
 
 [node name="FlightViewport" type="Control" parent="Space"]
 clip_contents = true
-offset_left = 33.0
-offset_top = 125.0
-offset_right = 769.0
-offset_bottom = 595.0
+offset_left = 8.0
+offset_top = 48.0
+offset_right = 1112.0
+offset_bottom = 712.0
 mouse_filter = 2
 
 [node name="FlightField" type="Node2D" parent="Space/FlightViewport"]

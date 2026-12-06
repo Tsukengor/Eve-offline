@@ -16,6 +16,7 @@ const CARGO_SEAT := preload("res://assets/deck/cargo_seat.png")
 const PASSENGER := preload("res://assets/deck/passenger.png")
 const UPGRADE_PLATE := preload("res://assets/deck/upgrade_plate.png")
 const FREIGHT := preload("res://assets/flight/salvage_container.png")
+const STARFIELD := preload("res://assets/flight/starfield.png")
 const REPAIR_SOUND := preload("res://assets/audio/repair_tools.wav")
 const CREW_DIRECTIONS := [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
 const CREW_ATLAS := [
@@ -212,11 +213,11 @@ func _layout_crew_cards() -> void:
 		_crew_buttons.clear()
 		_crew_selected_styles.clear()
 		_selected = clampi(_selected, 0, count - 1) if count > 0 else -1
-		var pitch := 66.0 if count <= 4 else 43.0
+		var pitch := 67.0 if count <= 4 else 53.0
 		for index in count:
-			var button := _make_button(Vector2(792, 174 + index * pitch), Vector2(276, pitch - 2), _select.bind(index))
+			var button := _make_button(Vector2(819, 99 + index * pitch), Vector2(277, pitch - 11), _select.bind(index))
 			button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-			button.add_theme_font_size_override("font_size", 15 if count <= 4 else 12)
+			_settings.control_font(button, 15 if count <= 4 else 12)
 			button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			button.add_theme_constant_override("icon_max_width", 24)
 			button.add_theme_constant_override("h_separation", 12)
@@ -232,8 +233,8 @@ func _refresh() -> void:
 	if not simulation.plan.is_empty():
 		var size := Vector2(simulation.plan[0].length(), simulation.plan.size())
 		var preferred_cell := 42.0 if simulation.layout_path == DeckSimulation.RESCUE_LAYOUT else CELL
-		_deck_cell = minf(preferred_cell, minf(636.0 / size.x, 454.0 / size.y))
-		_deck_origin = Vector2(389, 381) - size * _deck_cell * 0.5
+		_deck_cell = minf(preferred_cell, minf(754.0 / size.x, 542.0 / size.y))
+		_deck_origin = Vector2(402, 348) - size * _deck_cell * 0.5
 	if simulation.tile_kind(_hovered_cell) == ".":
 		_hovered_cell = DeckSimulation.INVALID_CELL
 	var pause_title := "%s [%s]" % ["Продолжить" if get_tree().paused else "Пауза", _settings.key_label("tactical_pause")]
@@ -246,9 +247,7 @@ func _refresh() -> void:
 		var shortcut: String = _settings.key_label("crew_%d" % (index + 1))
 		button.tooltip_text = "Выбрать · " + shortcut
 		_crew_selected_styles[index].border_color = member.color
-		var title := "[%s] %s · %s\n%s\n%d / %d HP" % [shortcut, member.title, member.role, simulation.crew_status(member), ceili(member.health), int(member.max_health)]
-		if _crew_buttons.size() > 4:
-			title = "[%s] %s · %s\n%d/%d HP · %s" % [shortcut, member.title, member.role, ceili(member.health), int(member.max_health), simulation.crew_status(member)]
+		var title := "%s · %s\n%s" % [member.title, member.role, simulation.crew_status(member)]
 		if button.text != title:
 			button.text = title
 		var selected := index == _selected
@@ -335,44 +334,52 @@ func _select_or_toggle(point: Vector2, automatic: bool) -> void:
 
 
 func _draw() -> void:
-	_text("Палуба спасательного корабля", Vector2(32, 76), 28)
-	_panel(Rect2(32, 126, 714, 504))
-	_panel(Rect2(772, 126, 316, 504))
-	if get_tree().paused:
-		_text("На паузе", Vector2(625, 160), 15, AMBER)
-	elif simulation.simulation_speed < 1.0:
-		_text("Время 0,25×", Vector2(625, 160), 15, AMBER)
+	draw_texture_rect(STARFIELD, Rect2(8, 48, 1104, 664), false, Color("#6a84a1"))
+	draw_rect(Rect2(8, 48, 1104, 664), Color(0.018, 0.040, 0.064, 0.51))
+	_text("Палуба", Vector2(17, 34), 25)
+	_panel(Rect2(808, 54, 300, 555))
 	if simulation.layout_path != DeckSimulation.RESCUE_LAYOUT:
-		_text(simulation.layout_name, Vector2(54, 190), 15, MUTED)
-	_text("Экипаж", Vector2(792, 164), 21)
+		_text(simulation.layout_name, Vector2(23, 76), 15, MUTED)
+	_text("Экипаж", Vector2(819, 84), 21)
 	if simulation.crew.is_empty():
-		_text("На борту никого нет", Vector2(792, 197), 15, MUTED)
+		_text("На борту никого нет", Vector2(819, 112), 15, MUTED)
 	_draw_deck()
+	_draw_crew_health()
 	if crew_loss_progress >= 0.0:
 		var shade := smoothstep(0.08, 0.95, crew_loss_progress)
-		draw_rect(Rect2(32, 126, 714, 504), Color(0.025, 0.045, 0.075, shade * 0.86))
+		draw_rect(Rect2(8, 48, 792, 561), Color(0.025, 0.045, 0.075, shade * 0.86))
 
-	_draw_meter("Двигатель · ЭМИ" if simulation.emp_time(simulation.engine_tile) > 0.0 else "Двигатель", minf(simulation.engine_health, simulation.hull.condition(simulation.engine_tile)), 458, AMBER)
-	_draw_meter("Спасательный шлюз", simulation.airlock_progress, 499, ACCENT)
 	var member := selected_member()
 	var readout := _hovered_cell
 	if readout == DeckSimulation.INVALID_CELL:
-		readout = simulation.airlock_tile if member == null else Vector2i(member.position.round())
+		readout = simulation.engine_tile if member == null else Vector2i(member.position.round())
 	var air := simulation.hull.oxygen_at(readout)
-	_draw_meter("Кислород в отсеке", air, 540, ACCENT if air >= DeckSimulation.Hull.LOW_OXYGEN else DANGER)
-	var charge := simulation.power.energy / DeckSimulation.ShipPower.CAPACITY
-	_draw_meter("Энергия", charge, 581, AMBER if charge >= 0.12 else DANGER)
-	_text("Реактор  +%.1f ед/с%s" % [simulation.energy_recovery_rate(), " · ЭМИ" if simulation.emp_recovery_time > 0.0 else ""], Vector2(792, 618), 14, MUTED)
-	_text("Отсек  %d%%" % floori(simulation.hull.condition(readout) * 100.0), Vector2(970, 618), 15, MUTED)
+	_draw_meter("Двигатель", minf(simulation.engine_health, simulation.hull.condition(simulation.engine_tile)), 445, AMBER)
+	_draw_meter("Кислород в отсеке", air, 493, ACCENT if air >= DeckSimulation.Hull.LOW_OXYGEN else DANGER)
+	_draw_meter("Состояние отсека", simulation.hull.condition(readout), 541, ACCENT)
+	_text("Реактор  +%.1f ед/с%s" % [simulation.energy_recovery_rate(), " · ЭМИ" if simulation.emp_recovery_time > 0.0 else ""],
+		Vector2(819, 592), 14, MUTED)
 	if standalone:
 		if simulation.engine_health >= 1.0 and simulation.airlock_progress >= 1.0:
 			_text("Корабль готов к спасательной операции", Vector2(54, 608), 17, ACCENT)
 		else:
 			_text("Восстановите двигатель и подготовьте шлюз", Vector2(54, 608), 17)
 	if not simulation.training_hint.is_empty():
-		_text(simulation.training_hint, Vector2(54, 664), 15, ACCENT)
+		_text(simulation.training_hint, Vector2(16, 602), 15, ACCENT)
 	elif not simulation.notice.is_empty():
-		_text(simulation.notice, Vector2(54, 663), 15, MUTED)
+		_text(simulation.notice, Vector2(16, 602), 15, MUTED)
+
+
+func _draw_crew_health() -> void:
+	for index in _crew_buttons.size():
+		var card := _crew_buttons[index]
+		var track := Rect2(Vector2(820, card.position.y + (58.0 if _crew_buttons.size() <= 4 else 44.0)),
+			Vector2(275, 5))
+		draw_rect(track, Color("#293951"))
+		var fraction := clampf(simulation.crew[index].health_ratio(), 0.0, 1.0)
+		if fraction > 0.0:
+			track.size.x *= fraction
+			draw_rect(track, DANGER if fraction <= 0.30 else Color("#70d9aa"))
 
 
 func _draw_floor() -> void:
@@ -526,7 +533,7 @@ func _draw_crew_member(member: DeckSimulation.CrewMember) -> void:
 	elif pose != DeckSimulation.WorkPose.NONE:
 		direction = member.target - member.cell
 		state = CrewFrame.CONSOLE
-		frame = int(_animation_clock * 8.0) % FRAMES_PER_ACTION
+		frame = 0
 		if pose == DeckSimulation.WorkPose.HELM or pose == DeckSimulation.WorkPose.WEAPONS:
 			state = CrewFrame.SEAT
 		elif pose == DeckSimulation.WorkPose.REPAIR:
@@ -618,11 +625,11 @@ func _draw_sprite(sprite: Texture2D, center: Vector2, longest_side: float, tint 
 
 
 func _draw_meter(title: String, progress: float, y: float, tint: Color) -> void:
-	_text(title, Vector2(792, y), 16)
-	_text("%d%%" % roundi(progress * 100), Vector2(1020, y), 15, tint)
-	draw_rect(Rect2(792, y + 11, 276, 6), LINE)
+	_text(title, Vector2(819, y), 16)
+	_text("%d%%" % roundi(progress * 100), Vector2(1045, y), 15, tint)
+	draw_rect(Rect2(819, y + 11, 276, 6), LINE)
 	if progress > 0.0:
-		draw_rect(Rect2(792, y + 11, 276 * progress, 6), tint)
+		draw_rect(Rect2(819, y + 11, 276 * progress, 6), tint)
 
 
 func _cell_center(tile: Vector2i) -> Vector2:
@@ -644,4 +651,4 @@ func _panel(rect: Rect2) -> void:
 
 
 func _text(value: String, at: Vector2, size: int, color: Color = TEXT) -> void:
-	draw_string(_font, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+	draw_string(_font, at, value, HORIZONTAL_ALIGNMENT_LEFT, -1, _settings.text_size(size), color)

@@ -46,6 +46,9 @@ func _test_voyage() -> void:
 		"Non-adjacent systems cannot be selected for a jump")
 	_system_click(Voyage.DISTRESS)
 	_key(KEY_ENTER)
+	_check(_voyage.jump_target == Voyage.DISTRESS and _voyage.fuel == 5 and not _voyage.fire(),
+		"Confirming a jump starts charging without spending fuel or allowing fire")
+	_tick(208)
 	_check(_run.mode == Run.Mode.FLIGHT and paused and _voyage.current_system == Voyage.DISTRESS,
 		"A jump into a hostile system leaves the map and starts a tactical pause")
 	_check(_voyage.fuel == 3 and _voyage.deck.engine_health == 0.30 and _voyage.velocity.is_zero_approx(),
@@ -111,6 +114,7 @@ func _test_voyage() -> void:
 	_key(KEY_M)
 	_system_click(Voyage.REFUGE)
 	_key(KEY_ENTER)
+	_tick(208)
 	_check(_voyage.current_system == Voyage.REFUGE and _voyage.fuel == 0,
 		"The alternate haven is reachable using the remaining fuel")
 	_key(KEY_M)
@@ -152,9 +156,11 @@ func _test_menu_and_training() -> void:
 		and not settings.rebind("toggle_map", -MOUSE_BUTTON_XBUTTON2).is_empty(),
 		"An extra mouse button can be assigned and participates in conflict checks")
 	settings.set_volume("Weapons", 0.35)
+	settings.set_text_scale(1.15)
 	_check(settings.save_settings(test_config) == OK, "Settings are written to disk")
 	settings.reset_keyboard()
 	settings.load_settings(test_config)
+	_check(is_equal_approx(settings.text_scale, 1.15) and settings.text_size(20) == 23, "The HUD text size survives reload")
 	var fire_key: InputEventKey = InputMap.action_get_events("flight_fire")[0]
 	_check(fire_key.physical_keycode == KEY_R and is_equal_approx(settings.volumes["Weapons"], 0.35)
 		and is_equal_approx(settings.volumes["Alerts"], 1.0), "The assigned shortcut and individual channel volume reload")
@@ -171,7 +177,7 @@ func _test_menu_and_training() -> void:
 	var menu = load(ProjectSettings.get_setting("application/run/main_scene")).instantiate()
 	root.add_child(menu)
 	current_scene = menu
-	_check(menu._panel.get_child_count() == 7, "The entry scene offers six menu actions")
+	_check(menu._panel.get_child_count() == 8, "The entry scene offers seven menu actions")
 	menu._show_campaign()
 	_check(menu._panel.get_child(1).text.contains("Каскад"), "The campaign lists the existing rescue mission")
 	menu._show_settings()
@@ -317,7 +323,10 @@ func _check_station_and_computer(voyage: Voyage) -> void:
 	_run._open_settings()
 	_check(is_instance_valid(_run._settings_overlay) and paused, "Settings open without leaving or unpausing the run")
 	_key(KEY_ESCAPE)
-	_check(not _run._pause_overlay.visible and not paused, "Returning from settings restores the original pause state")
+	_check(_run._pause_overlay.visible and paused and not is_instance_valid(_run._settings_overlay),
+		"Esc returns from settings to the previous pause window")
+	_key(KEY_ESCAPE)
+	_check(not _run._pause_overlay.visible and not paused, "Esc from the pause window restores the original pause state")
 	_run._open_journal()
 	var panel := _run._adventure_panel
 	_check(0 not in panel._filtered_contracts(), "Completed contracts are hidden by default")
@@ -515,16 +524,17 @@ func _test_global_shortcuts() -> void:
 	_key(KEY_TAB)
 	_check(_run.mode == Run.Mode.DECK and not _run._computer_panel.visible, "A view shortcut switches out of an overlay")
 	_key(KEY_ESCAPE)
-	_check(_run.mode == Run.Mode.FLIGHT and not _run._pause_overlay.visible and not paused,
-		"Esc returns from the deck directly to flight")
+	_check(_run.mode == Run.Mode.MAP and paused, "Esc returns from the deck to the previously viewed map")
+	_key(KEY_ESCAPE)
+	_check(_run.mode == Run.Mode.FLIGHT and not paused, "Esc from the map restores flight")
 	var member := _voyage.deck.crew[0]
 	member.health = 29.0
 	_run._refresh()
 	_run._refresh()
-	_check(_run._alerts.size() == 1 and _run._alerts.back().text.contains("29 HP"),
+	_check(_run._alerts.size() == 1 and _run._alerts.back().text.contains("мало здоровья") and not _run._alerts.back().text.contains("HP"),
 		"Crossing the crew health threshold queues one notification")
 	_run._process(90.0)
-	_check(_run._alerts.size() == 1 and _run._alert_scroll.position.x == 32.0,
+	_check(_run._alerts.size() == 1 and is_equal_approx(_run._alerts[0].node.custom_minimum_size.x, 36.0),
 		"An outstanding condition remains visible in the left notification stack")
 	var click := InputEventMouseButton.new()
 	click.button_index = MOUSE_BUTTON_LEFT

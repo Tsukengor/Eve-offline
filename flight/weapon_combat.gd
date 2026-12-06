@@ -13,6 +13,8 @@ class Target:
 	var deck: Deck
 	var drone: Drone
 	var hostile: bool
+	var neutral := false
+	var guarded := false
 
 	func _init(ship: Physics.Body, interior: Deck, enemy: bool, unmanned: Drone = null) -> void:
 		body = ship
@@ -25,6 +27,12 @@ class Target:
 
 	func damage_enabled() -> bool:
 		return deck.damage_enabled if deck != null else drone.damage_enabled
+
+	func can_lock() -> bool:
+		return not disabled()
+
+	func apply_uncrewed_emp(duration: float) -> void:
+		drone.disabled_time = duration
 
 	func has_field() -> bool:
 		return body.shield != null and body.shield.active()
@@ -60,7 +68,7 @@ static func begin(shot: Projectile, profile: Profile, shooter: Physics.Body, mou
 			shot.velocity = Vector2.from_angle(angle) * profile.missile_speed
 			var best := INF
 			for target in targets:
-				if target.hostile == hostile or target.disabled():
+				if target.hostile == hostile or not target.can_lock() or (target.neutral and (not hostile or target.guarded)):
 					continue
 				var offset := target.body.position - shooter.position
 				var distance := offset.length_squared()
@@ -74,7 +82,8 @@ static func begin(shot: Projectile, profile: Profile, shooter: Physics.Body, mou
 			shot.penetration_left = profile.rail_penetration
 
 
-static func tick(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body) -> bool:
+static func tick(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body,
+		wrecks: Array[Physics.Body] = []) -> bool:
 	if shot.blast_time > 0.0:
 		shot.blast_time = move_toward(shot.blast_time, 0.0, delta)
 		return shot.blast_time > 0.0
@@ -86,15 +95,16 @@ static func tick(shot: Projectile, delta: float, targets: Array[Target], station
 		Profile.Kind.RAIL:
 			return _rail(shot, delta, targets, station)
 		_:
-			return _moving_shot(shot, delta, targets, station)
+			return _moving_shot(shot, delta, targets, station, wrecks)
 	return shot.remaining > 0.0
 
 
-static func _moving_shot(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body) -> bool:
+static func _moving_shot(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body,
+		wrecks: Array[Physics.Body]) -> bool:
 	var missile := shot.profile.kind == Profile.Kind.MISSILE
 	if missile and shot.target_body != null:
 		for target in targets:
-			if target.body != shot.target_body or target.disabled():
+			if target.body != shot.target_body or target.disabled() or target.guarded:
 				continue
 			var desired := shot.position.angle_to_point(shot.target_body.position)
 			shot.angle = rotate_toward(shot.angle, desired, deg_to_rad(shot.profile.missile_turn_rate) * delta)
@@ -102,7 +112,7 @@ static func _moving_shot(shot: Projectile, delta: float, targets: Array[Target],
 			break
 	var before := shot.position
 	shot.advance(delta)
-	var hit := _trace(shot, before, shot.position, targets, station, missile)
+	var hit := _trace(shot, before, shot.position, targets, station, missile, wrecks)
 	if missile and (not hit.is_empty() or shot.remaining <= 0.0):
 		if not hit.is_empty():
 			shot.position = hit.point
@@ -139,7 +149,7 @@ static func _laser(shot: Projectile, delta: float, targets: Array[Target], stati
 	if station != null:
 		extent = _beam_extent(shot.position, forward, station.outline(), extent)
 	for target in targets:
-		if target.hostile != shot.hostile:
+		if target.hostile != shot.hostile or target.neutral:
 			extent = _beam_extent(shot.position, forward, target.body.outline(), extent)
 			if target.has_field():
 				extent = maxf(extent, (target.body.position - shot.position).dot(forward) + target.body.shield_radius() + 1.0)
@@ -200,6 +210,21 @@ static func _explode(shot: Projectile, targets: Array[Target]) -> void:
 		target.strike(shot.damage * strength, shot.breach_chance * strength, shot.crew_damage * strength, side)
 
 
+static func jam_missiles(pulse: Projectile, delta: float, projectiles: Array[Projectile]) -> void:
+	var front := pulse.reach
+	var next := minf(pulse.profile.emp_range, front + pulse.profile.emp_speed * minf(delta, pulse.remaining))
+	var half := deg_to_rad(pulse.profile.emp_angle * 0.5)
+	for missile in projectiles:
+		if missile.profile.kind != Profile.Kind.MISSILE or missile.target_body == null or missile.blast_time > 0.0:
+			continue
+		var point := missile.position
+		var margin := 4.0 + missile.velocity.length() * delta
+		var sample := PackedVector2Array([point + Vector2(-margin, -margin), point + Vector2(margin, -margin),
+			point + Vector2(margin, margin), point + Vector2(-margin, margin)])
+		if _sector_front(pulse.position, pulse.angle, half, sample, front, next) != null:
+			missile.disable_guidance()
+
+
 static func _emp(shot: Projectile, delta: float, targets: Array[Target]) -> void:
 	var step := minf(delta, shot.remaining)
 	shot.remaining -= step
@@ -207,7 +232,7 @@ static func _emp(shot: Projectile, delta: float, targets: Array[Target]) -> void
 	shot.reach = minf(shot.profile.emp_range, previous + shot.profile.emp_speed * step)
 	var half_angle := deg_to_rad(shot.profile.emp_angle * 0.5)
 	for target in targets:
-		if target.hostile == shot.hostile or target.disabled() or shot.affected.has(target.body):
+		if (target.hostile == shot.hostile and not target.neutral) or target.disabled() or shot.affected.has(target.body):
 			continue
 		var shielded := target.has_field() and shot.position.distance_squared_to(target.body.position) >= target.body.shield_radius() ** 2
 		var outline := _field_outline(target.body) if shielded else target.body.outline()
@@ -227,7 +252,7 @@ static func _emp(shot: Projectile, delta: float, targets: Array[Target]) -> void
 				ceili(shot.profile.emp_systems * strength), _side(target, closest, Vector2.from_angle(shot.angle)),
 				shot.profile.emp_recovery_suppression * strength)
 		else:
-			target.drone.disabled_time = shot.profile.emp_disable_duration * strength
+			target.apply_uncrewed_emp(shot.profile.emp_disable_duration * strength)
 
 
 # Test the moving front against the part of the hull inside the wedge, including its two radial edges.
@@ -271,7 +296,7 @@ static func _rail(shot: Projectile, delta: float, targets: Array[Target], statio
 		finish = station_hit
 	var crossings: Array[Dictionary] = []
 	for target in targets:
-		if target.hostile == shot.hostile or target.disabled():
+		if (target.hostile == shot.hostile and not target.neutral) or target.disabled():
 			continue
 		if target.has_field():
 			var contact: Variant = _field_entry(start, finish, target.body)
@@ -349,7 +374,7 @@ static func _cell_entry(from: Vector2, to: Vector2, cell: Rect2) -> float:
 
 
 static func _trace(shot: Projectile, start: Vector2, finish: Vector2, targets: Array[Target],
-		station: Physics.Body, friendly := false) -> Dictionary:
+		station: Physics.Body, friendly := false, wrecks: Array[Physics.Body] = []) -> Dictionary:
 	var result := {}
 	var best := INF
 	if station != null:
@@ -357,8 +382,14 @@ static func _trace(shot: Projectile, start: Vector2, finish: Vector2, targets: A
 		if point != null:
 			best = start.distance_squared_to(point)
 			result = {"point": point}
+	if friendly:
+		for wreck in wrecks:
+			var point: Variant = Physics.segment_hit(start, finish, wreck.outline())
+			if point != null and start.distance_squared_to(point) < best:
+				best = start.distance_squared_to(point)
+				result = {"point": point}
 	for target in targets:
-		if target.body == shot.shooter or target.disabled() or (not friendly and target.hostile == shot.hostile):
+		if target.body == shot.shooter or target.disabled() or (not friendly and target.hostile == shot.hostile and not target.neutral):
 			continue
 		var shield: Variant = _field_entry(start, finish, target.body) if not friendly and target.has_field() else null
 		var point: Variant = shield if shield != null else Physics.segment_hit(start, finish, target.body.outline())

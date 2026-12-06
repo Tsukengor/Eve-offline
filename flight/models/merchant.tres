@@ -1,0 +1,14 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://flight/ship_model.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+mass = 26.0
+moment = 6300.0
+center_of_mass = Vector2(0, 3)
+muzzle = Vector2(0, -38)
+hull = PackedVector2Array(-4, -38, 4, -38, 24, -15, 24, 26, 10, 38, -10, 38, -24, 26, -24, -15)
+nozzle_points = PackedVector2Array(-6, 34, 6, 34, 14, -17, -19, 22, -14, -17, 19, 22, 0, -29, 0, 30, -20, 6, 20, 6)
+nozzle_forces = PackedVector2Array(0, -1290, 0, -1290, -215, 0, 215, 0, 215, 0, -215, 0, 0, 2650, 0, -2650, 2650, 0, -2650, 0)
+nozzle_groups = PackedInt32Array(0, 0, 1, 1, 2, 2, 3, 3, 3, 3)

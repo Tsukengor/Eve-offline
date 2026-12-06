@@ -21,11 +21,18 @@ const LABELS := {
 const BUSES := {"Master": "Общая громкость", "Music": "Музыка", "Weapons": "Выстрелы",
 	"Alerts": "Оповещения", "Interior": "Работа экипажа"}
 
+var text_scale := 1.0
 var bindings := DEFAULTS.duplicate()
 var volumes := {"Master": 1.0, "Music": 0.75, "Weapons": 1.0, "Alerts": 1.0, "Interior": 1.0}
 
 
 func _ready() -> void:
+	var typeface := FontVariation.new()
+	typeface.base_font = ThemeDB.fallback_font
+	var icon: FontFile = preload("res://assets/ui/credit.fnt")
+	typeface.fallbacks = [icon]
+	ThemeDB.fallback_font = typeface
+	ThemeDB.get_default_theme().default_font = typeface
 	load_settings()
 
 
@@ -33,6 +40,7 @@ func load_settings(path := FILE) -> void:
 	bindings = DEFAULTS.duplicate()
 	var config := ConfigFile.new()
 	config.load(path)
+	set_text_scale(float(config.get_value("display", "text_scale", 1.0)))
 	var candidate := DEFAULTS.duplicate()
 	for action in candidate:
 		var value: Variant = config.get_value("keyboard", action, candidate[action])
@@ -67,7 +75,37 @@ func save_settings(path := FILE) -> Error:
 		config.set_value("keyboard", action, bindings[action])
 	for bus in volumes:
 		config.set_value("audio", bus, volumes[bus])
+	config.set_value("display", "text_scale", text_scale)
 	return config.save(path)
+
+
+func text_size(base: int) -> int:
+	return maxi(1, roundi(float(base) * text_scale))
+
+
+func set_text_scale(level: float) -> void:
+	text_scale = clampf(level, 0.9, 1.15) if is_finite(level) else 1.0
+	ThemeDB.fallback_font_size = text_size(16)
+	var scene := get_tree().current_scene
+	if scene != null:
+		refresh_text_tree(scene)
+
+
+func control_font(control: Control, base: int, kind := &"font_size") -> void:
+	control.set_meta("base_" + String(kind), base)
+	control.add_theme_font_size_override(kind, text_size(base))
+
+
+func refresh_text_tree(root: Node) -> void:
+	if root is Control:
+		for kind in [&"font_size", &"normal_font_size"]:
+			if root.has_theme_font_size_override(kind):
+				var base: int = root.get_meta("base_" + String(kind), root.get_theme_font_size(kind))
+				control_font(root, base, kind)
+	if root is CanvasItem:
+		root.queue_redraw()
+	for child in root.get_children():
+		refresh_text_tree(child)
 
 
 func key_label(action: String) -> String:

@@ -30,6 +30,8 @@ var heading: float:
 var _crew_interval := 0.0
 var shot_requested := false
 var encounter_slot := -1
+var pirate := false
+var contract_pirate := false
 var conserving_power := false
 var weapons_cooldown := 0.0
 var flash_remaining := 0.0
@@ -59,10 +61,10 @@ func _configure_deck() -> void:
 
 
 func disabled() -> bool:
-	return deck.disabled()
+	return deck.disabled() or deck.electronics_burned
 
 
-func advance(delta: float, target_position: Vector2, target_velocity: Vector2) -> void:
+func advance(delta: float, target_position: Vector2, target_velocity: Vector2, guard := false) -> void:
 	if disabled():
 		return
 	shot_requested = false
@@ -73,7 +75,11 @@ func advance(delta: float, target_position: Vector2, target_velocity: Vector2) -
 	if _crew_interval <= 0.0:
 		_crew_interval = 0.45
 		_assign_crew()
-	_steer(delta, target_position, target_velocity)
+	if guard:
+		var course := ((target_position - position) * 0.46 + target_velocity).limit_length(135.0)
+		_fly_towards(delta, course, 0.80)
+	else:
+		_steer(delta, target_position, target_velocity)
 	position += velocity * delta
 
 

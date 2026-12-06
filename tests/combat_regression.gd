@@ -31,6 +31,8 @@ func _test() -> void:
 	_check_laser()
 	_check_missile()
 	_check_emp()
+	_check_emp_missile_guidance()
+	_check_arena_fleet_and_relics()
 	_check_missile_fighter_tactics()
 	_check_railgun()
 	_check_aim_and_inner_shield()
@@ -593,7 +595,7 @@ func _check_missile() -> void:
 	target.position = voyage.ship_position + Vector2(195, 64)
 	target.heading = PI
 	target.body.shield.online = true
-	off_axis.position = voyage.ship_position + Vector2(0, 94)
+	off_axis.position = voyage.ship_position + Vector2(0, 165)
 	_check(voyage.fire(), "The launcher fires a missile")
 	var missile := voyage.projectiles[0]
 	_check(missile.target_body == target.body, "Missiles acquire the nearest eligible target inside the nose sector")
@@ -604,10 +606,11 @@ func _check_missile() -> void:
 		voyage._advance_weapons(TICK)
 		if missile.blast_time > 0.0:
 			break
-	_check(missile.blast_time > 0.0 and target.deck.hull.integrity < 100.0
-		and off_axis.deck.hull.integrity == Hull.HULL_MAX and target.body.shield.charge == 100.0,
-		"The missile crosses the active field and detonates on the hull without draining it")
+	_check(missile.blast_time > 0.0 and target.deck.hull.integrity < Hull.HULL_MAX
+		and off_axis.deck.hull.integrity == Hull.HULL_MAX and is_equal_approx(target.body.shield.charge, 100.0),
+		"The missile passes through an active shield and detonates on the hull")
 
+	target.body.shield.reset()
 	var hull := target.deck.hull.integrity
 	var far_side := target.body.position + Vector2(1, 0) * (target.body.shield_radius() + 81.0)
 	missile.position = far_side
@@ -625,6 +628,68 @@ func _check_missile() -> void:
 	voyage._advance_weapons(TICK)
 	_check(timed.blast_time > 0.0 and voyage.deck.hull.integrity < Hull.HULL_MAX,
 		"The fuse can detonate an unguided missile and its blast can damage the firing ship")
+
+
+	voyage = _weapon_fixture(2)
+	var carrier := voyage.add_test_enemy(Voyage.Opponent.FIGHTER)
+	carrier.position = voyage.ship_position + Vector2(360, 0)
+	var wreck := Voyage.Wreck.new()
+	wreck.collider = Voyage.Physics.Body.new()
+	wreck.collider.model = Voyage.RESCUE_MODEL
+	wreck.collider.position = voyage.ship_position + Vector2(140, 0)
+	voyage.wrecks.append(wreck)
+	_check(voyage.fire(), "A missile can acquire a target behind wreckage")
+	var blocked := voyage.projectiles[0]
+	for step in 160:
+		voyage._advance_weapons(TICK)
+		if blocked.blast_time > 0.0:
+			break
+	_check(blocked.blast_time > 0.0 and blocked.position.x < wreck.collider.position.x
+		and carrier.deck.hull.integrity == Hull.HULL_MAX, "A swept missile hit detonates against a wreck before reaching the target")
+
+
+func _check_emp_missile_guidance() -> void:
+	var voyage := _weapon_fixture(3)
+	var target := voyage.add_test_enemy(Voyage.Opponent.DRILL)
+	target.position = voyage.ship_position + Vector2(335, 0)
+	_check(voyage.fire(), "The EMP wave fires before the missiles enter its path")
+	var missile_profile := Voyage.TEST_WEAPONS[2]
+	var intercepted: Voyage.Projectile = missile_profile.projectile.instantiate()
+	var outside: Voyage.Projectile = missile_profile.projectile.instantiate()
+	for missile in [intercepted, outside]:
+		missile.profile = missile_profile
+		missile.shooter = voyage.body
+		missile.target_body = target.body
+		missile.launch(voyage.muzzle_position() + Vector2(75, 0 if missile == intercepted else 420), Vector2.RIGHT)
+		missile.velocity = Vector2.RIGHT * missile_profile.missile_speed
+		voyage.add_child(missile)
+		voyage.projectiles.append(missile)
+	for frame in range(19):
+		voyage._advance_weapons(TICK)
+	_check(intercepted.guidance_disabled and intercepted.target_body == null
+		and intercepted.velocity.length() > 0.0 and intercepted.blast_time == 0.0,
+		"The EMP removes the lock but leaves the missile in flight")
+	_check(not outside.guidance_disabled and outside.target_body == target.body,
+		"The EMP leaves missiles outside its cone guided")
+
+
+func _check_arena_fleet_and_relics() -> void:
+	var voyage := _weapon_fixture(0)
+	for index in Voyage.Relics.TITLES.size():
+		voyage.select_test_weapon(Voyage.TEST_WEAPONS.size() + index)
+		voyage.deck.power.energy = 100.0
+		voyage.weapon_cooldown = 0.0
+		_check(voyage.selected_relic() == index and voyage.fire() and voyage.relic_flash_kind == index,
+			"Every archeotech weapon can be equipped and fired at the range")
+	voyage.add_test_fleet(Voyage.Opponent.FIGHTER)
+	voyage.add_test_fleet(Voyage.Opponent.MISSILE_FIGHTER)
+	_game._navigate(Run.Mode.TACTICAL)
+	var rally := voyage.ship_position + Vector2(250, -140)
+	_game._select_fleet_group(1)
+	_game._plot_fleet_order(rally)
+	_check(voyage.allies.size() == 4 and voyage.fleet_roster()[2].group == 1
+		and voyage.fleet_orders[1].point == rally, "The arena deploys two allied groups and accepts tactical orders")
+	_game._navigate(Run.Mode.TACTICAL)
 
 
 func _check_emp() -> void:

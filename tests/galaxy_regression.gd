@@ -1,0 +1,497 @@
+extends SceneTree
+
+const Galaxy = preload("res://flight/galaxy.gd")
+const Run = preload("res://flight/run.gd")
+const Voyage = Run.Voyage
+const RUN := preload("res://flight/run.tscn")
+const MENU := preload("res://ui/main_menu.tscn")
+const TICK := 1.0 / 60.0
+
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_test")
+
+
+func _test() -> void:
+	for form in Galaxy.FORM_NAMES.size():
+		var world := Galaxy.new()
+		world.generate("регрессия", 320, 6, form, "")
+		var duplicate_world := Galaxy.new()
+		duplicate_world.generate("регрессия", 320, 6, form, "")
+		_check(world.systems == duplicate_world.systems, "All shapes reproduce the world from a seed")
+		_check(world.systems.size() == 320 and world.systems[0].owner == -1, "The neutral start is present")
+		var owners := {}
+		for star in world.systems:
+			if star.owner >= 0:
+				owners[star.owner] = true
+		_check(owners.size() == 6 and world.territories.size() == 6, "All requested empires have borders")
+		for territory in world.territories.values():
+			_check(territory.size() >= 3, "The territorial polygon has a visible area")
+		for index in range(1, world.systems.size()):
+			var route := world.itinerary(0, index)
+			_check(not route.is_empty() and route[-1] == index, "All systems are reachable within jump range")
+			if route.is_empty():
+				break
+		if form == 1:
+			_check(world.map_extent.x > world.map_extent.y * 1.8, "The Milky Way is a band of stars")
+	await _test_session()
+	if failures == 0:
+		print("Galaxy regression checks passed.")
+	quit(failures)
+
+
+func _test_session() -> void:
+	var menu := MENU.instantiate()
+	root.add_child(menu)
+	current_scene = menu
+	menu._show_galaxy()
+	menu._setup_galaxy()
+	menu._panel.get_child(2).get_child(1).text = "регрессия"
+	menu._panel.get_child(6).pressed.emit()
+	await process_frame
+	var game := current_scene as Run
+	_check(game != null and game.session == Run.Session.GALAXY, "The new-game form starts the galaxy mode")
+	if game == null:
+		return
+	var world := game.galaxy_world
+	var voyage := game.voyage
+	game.space.change_map_zoom(1)
+	_check(game.space._galaxy_zoom > 1.0, "The map can be enlarged with its controls")
+	game.space.change_map_zoom(-1)
+	game.space.reset_map_zoom()
+	_check(is_equal_approx(game.space._galaxy_zoom, 1.0), "Overview restores the map scale")
+	game._navigate(Run.Mode.MAP)
+	var pan := InputEventPanGesture.new()
+	pan.position = Run.SpaceDisplay.GALAXY_FIELD.get_center()
+	pan.delta = Vector2(2, 1)
+	root.push_input(pan, true)
+	_check(not game.space._galaxy_pan.is_zero_approx(), "A touchpad pan moves the galaxy map")
+	var magnify := InputEventMagnifyGesture.new()
+	magnify.position = pan.position
+	magnify.factor = 1.4
+	root.push_input(magnify, true)
+	_check(game.space._galaxy_zoom > 1.0, "A touchpad pinch zooms about the cursor")
+	game.space.reset_map_zoom()
+	game._navigate(Run.Mode.FLIGHT)
+	game._open_journal()
+	_check(game._galaxy_station.visible and not game._galaxy_station.station_mode
+		and game._galaxy_station._tabs.current_tab == game._galaxy_station._journal_tab.get_index(),
+		"Opening the journal at a station still opens the journal")
+	game._close_journal()
+	game._open_station()
+	_check(game._galaxy_station.visible, "The station opens separately from the journal")
+	game._galaxy_station._tabs.current_tab = game._galaxy_station._market_tab.get_index()
+	_check(game._galaxy_station._crew_shop.is_visible_in_tree() and game._galaxy_station._gear_shop.is_visible_in_tree(),
+		"The station market shows separate sections for crew and equipment")
+	_check(ThemeDB.fallback_font.has_char(0xe000), "The shared game font has the custom currency glyph")
+	game._open_station()
+	_check(not game._galaxy_station.visible and not game.get_tree().paused, "The station button closes its own window")
+	game._open_station()
+	game._open_market()
+	_check(game._market.visible and not game._galaxy_station.visible and game._market._rows.size() == 7,
+		"The standalone exchange lists companies")
+	_check(world.economy.companies.filter(func(company: Dictionary) -> bool: return company.sector == "Перевозки").size() == 3,
+		"The exchange lists exactly three shipping companies")
+	world.economy.set_tracking(1, true)
+	_check(world.economy.tracked == PackedInt32Array([0, 1]), "The watchlist supports more than one issuer")
+	game._market._chart.percent = true
+	await process_frame
+	var original_credits := world.credits
+	voyage.trade_galaxy_good(0, true)
+	voyage.trade_galaxy_share(0, true)
+	_check(world.credits < original_credits and world.economy.cargo[0] == 1
+		and world.economy.shares.get(0) == 1, "Goods and shares can both be bought through a station")
+	game._close_journal()
+
+	world.credits = 250
+	var candidates := world.recruits(0, Voyage.DeckSimulation.SPECIALTIES.size())
+	var headcount := voyage.deck.crew.size()
+	voyage.hire_galaxy_recruit(candidates[0].id)
+	_check(voyage.deck.crew.size() == headcount + 1 and voyage.deck.crew.back().rank == candidates[0].rank,
+		"The yard hires a crew member at the listed qualification")
+	world.credits = 250
+	var refit: String = world.module_stock(0).keys()[0]
+	voyage.buy_galaxy_refit(refit)
+	_check(world.refits[refit] == 1 and voyage.deck.upgrade_levels[refit] == 1,
+		"Buying a station module applies its upgrade")
+	world.delivery = {"target": 0, "source": 1, "reward": 35, "owner": -1}
+	var balance_before := world.credits
+	voyage._finish_docking()
+	_check(world.credits == balance_before and not world.delivery.is_empty(),
+		"Docking leaves the delivery and payment pending")
+	game._open_journal()
+	_check(game._galaxy_station._turn_in.visible, "Turn-in is available at the destination in the journal")
+	game._close_journal()
+	game._open_station()
+	var panel := game._galaxy_station
+	panel._tabs.current_tab = panel._contracts_tab.get_index()
+	var delivery_row := panel._contracts.get_child(0)
+	var details := delivery_row.get_child(3) as Button
+	details.button_pressed = true
+	_check(panel._contracts.get_child(1).visible, "Contract details expand below the listing")
+	var deliver := delivery_row.get_child(4) as Button
+	_check(deliver.is_visible_in_tree() and deliver.text == "Сдать груз", "Turn-in is listed in station contracts")
+	deliver.pressed.emit()
+	_check(world.credits == balance_before + 35 and world.delivery.is_empty(),
+		"The manual turn-in pays the reward once and clears the delivery")
+	game._close_journal()
+	var survey_offer := world.contract_offer(0, Galaxy.Contract.SURVEY)
+	var escort_offer := world.contract_offer(0, Galaxy.Contract.ESCORT)
+	var hunt_offer := world.contract_offer(0, Galaxy.Contract.HUNT)
+	_check(not survey_offer.is_empty() and not escort_offer.is_empty() and not hunt_offer.is_empty(),
+		"The station has research, escort, and pirate contracts")
+	voyage.interact_with_contract(Galaxy.Contract.SURVEY)
+	_check(not voyage.station_contracts().any(func(job: Dictionary) -> bool: return job.kind == Galaxy.Contract.SURVEY),
+		"Accepted unfinished contracts are kept out of the station listings")
+	voyage.computer.configure("survey", 1)
+	voyage.survey_system(survey_offer.target)
+	_check(voyage.station_contracts().any(func(job: Dictionary) -> bool: return job.kind == Galaxy.Contract.SURVEY and job.ready),
+		"A successful scan unlocks turn-in at the issuing station")
+	voyage.interact_with_contract(Galaxy.Contract.SURVEY)
+	_check(not world.contracts.has(Galaxy.Contract.SURVEY), "Reporting the survey pays and clears the active contract")
+	var price := voyage.station_quote(Galaxy.Service.FUEL)
+	_check(price.x == 0, "A full fuel tank requires no service")
+	voyage.fuel = 15
+	world.credits = 7
+	var quote := voyage.station_quote(Galaxy.Service.FUEL)
+	_check(quote == Vector3i(5, 2, 3) and voyage.buy_station_service(Galaxy.Service.FUEL)
+		and voyage.fuel == 17 and world.credits == 1, "The neutral station offers partial service at the quoted price")
+	voyage.fuel = Galaxy.FUEL_CAPACITY
+	world.credits = Galaxy.STARTING_CREDITS
+	var other := -1
+	for index in range(1, world.systems.size()):
+		if not world.systems[index].station.is_empty() and world.systems[index].owner >= 0:
+			other = index
+			break
+	var owner: int = world.systems[other].owner
+	world.change_standing(owner, 70)
+	_check(world.unit_price(owner, Galaxy.Service.FUEL) == 0, "An allied empire waives service fees")
+	world.change_standing(owner, -150)
+	_check(world.standing(owner) == Galaxy.Standing.WANTED, "A hostile empire reaches the wanted status")
+	world.change_standing(owner, 80)
+	voyage.computer.configure("survey", 1)
+	voyage.survey_system(0)
+	_check(world.surveys.has(0) and world.surveys[0].station == "Вольный маяк", "The sector scanner stores the observed station")
+
+	_check(voyage.docked and voyage.fuel == Galaxy.FUEL_CAPACITY, "The new ship starts moored and refuelled")
+	var destination := -1
+	var route := PackedInt32Array()
+	for index in range(1, world.systems.size()):
+		route = world.itinerary(0, index)
+		if route.size() >= 3 and world.itinerary_cost(0, route) <= voyage.fuel:
+			destination = index
+			break
+	_check(destination >= 0, "A multi-hop itinerary can be reached with one tank")
+	if destination < 0:
+		_cleanup(world)
+		return
+	game._navigate(Run.Mode.MAP)
+	game._select_destination(destination)
+	_check(game.space.can_depart(), "The map controls offer the plotted route")
+	game._interact()
+	_check(not voyage.docked and not voyage.body.fixed, "Starting a jump releases docking clamps")
+	_check(voyage.jump_target == route[0] and not voyage.fire()
+		and voyage.save_galaxy() == ERR_BUSY, "Weapons and saving are unavailable while charging")
+	_tick(voyage, 208)
+	_check(voyage.current_system == route[0] and voyage.jump_target == -1 and voyage.transit_remaining > 0.0,
+		"The ship is briefly present in the intermediate system")
+	var remaining := voyage.fuel
+	voyage.cancel_jump()
+	_tick(voyage, 120)
+	_check(voyage.current_system == route[0] and voyage.fuel == remaining, "Stopping keeps the current system and unspent fuel")
+	var onwards := world.itinerary(voyage.current_system, destination)
+	_check(voyage.request_jump(destination, onwards) and voyage.jump_remaining > Voyage.JUMP_CHARGE,
+		"A stopped ship must charge again")
+	var before := voyage.fuel
+	var charge_cost := world.itinerary_cost(voyage.current_system, onwards)
+	_tick(voyage, 208)
+	var layover := voyage.transit_remaining
+	_tick(voyage, ceili(layover / TICK) + 1)
+	_check(voyage.jump_target >= 0 and voyage.jump_remaining <= Voyage.JUMP_STRETCH,
+		"Transit legs depart without another full charge")
+	_tick(voyage, ceili(float(onwards.size()) * (layover + Voyage.JUMP_STRETCH) / TICK) + 10)
+	_check(voyage.current_system == destination and voyage.fuel == before - charge_cost,
+		"Transit arrives at the selected system and spends fuel once per leg")
+
+	var position := voyage.ship_position + Vector2(102, -40)
+	voyage.ship_position = position
+	voyage.velocity = Vector2(8, 24)
+	voyage.deck.hull.integrity = 71.0
+	voyage.deck.hull.rooms[0].oxygen = 0.41
+	voyage.deck.crew[0].health = 59.0
+	voyage.deck.engine_health = 0.7
+	voyage.body.shield.charge = 29.0
+	voyage.computer.configure("objects", 1)
+	_check(voyage.save_galaxy() == OK, "An off-station manual save succeeds")
+	var saves := Galaxy.slots(world.party)
+	_check(saves.size() == 2, "Manual saves coexist with the starting autosave")
+	if not saves.is_empty():
+		game._show_galaxy_load()
+		var saved := saves[0]
+		game._load_galaxy(saved)
+		var loaded := (current_scene as Run).voyage
+		_check(loaded.current_system == destination and loaded.galaxy.systems == world.systems
+			and loaded.galaxy.visited == world.visited and loaded.galaxy.surveys == world.surveys, "Loading preserves the world and discovery history")
+		_check(loaded.ship_position.is_equal_approx(position) and loaded.velocity.is_equal_approx(Vector2(8, 24))
+			and loaded.fuel == before - charge_cost, "Loading preserves flight state")
+		_check(is_equal_approx(loaded.deck.hull.integrity, 71.0) and is_equal_approx(loaded.deck.hull.rooms[0].oxygen, 0.41)
+			and is_equal_approx(loaded.deck.crew[0].health, 59.0) and is_equal_approx(loaded.body.shield.charge, 29.0)
+			and loaded.computer.enabled("objects"), "Loading preserves damage, crew, shield and computer settings")
+		_check(loaded.galaxy.economy.cargo[0] == 1 and loaded.galaxy.economy.shares.get(0) == 1,
+			"Loading preserves goods and shares")
+		_check(loaded.galaxy.refits[refit] == 1 and loaded.deck.crew.size() == headcount + 1,
+			"The hired crew and station upgrades persist")
+		_check(loaded.galaxy.economy.tracked == PackedInt32Array([0, 1])
+			and loaded.galaxy.economy.companies[0].history.size() > 1,
+			"The watchlist and accumulated quotation history survive loading")
+		_test_expeditions(loaded)
+		_test_relic_shot(loaded)
+		_test_station_combat(loaded)
+		_test_fleet(current_scene as Run)
+		_test_traffic(current_scene as Run)
+	_cleanup(world)
+
+
+func _test_expeditions(voyage: Voyage) -> void:
+	var world := voyage.galaxy
+	var story := world.expeditions
+	_check(story.sites.size() >= 7 and story.labs.size() == 2, "All expedition sites and scientists exist")
+	var choices := [1, 0, 1, 0]
+	for site in choices.size():
+		voyage.current_system = story.sites[site]
+		voyage._spawn_ship()
+		story.discover(voyage.current_system)
+		voyage.ship_position = voyage.expedition_position()
+		_check(voyage.expedition_contact() == site, "The expedition can be inspected on approach")
+		voyage.resolve_expedition(site, choices[site])
+	_check(story.results.size() == 4 and not story.can_assemble(), "The whole chain requires scientist consultations")
+	for system in story.labs:
+		voyage.current_system = system
+		voyage._spawn_ship()
+		voyage._moor_at_checkpoint()
+		voyage.consult_scientist()
+	voyage.current_system = story.sites[Galaxy.Expeditions.Site.DEVICE]
+	voyage._spawn_ship()
+	voyage.ship_position = voyage.expedition_position()
+	voyage.resolve_expedition(Galaxy.Expeditions.Site.DEVICE, 1)
+	var observatory := story.index_of("observatory")
+	voyage.current_system = story.sites[observatory]
+	voyage._spawn_ship()
+	voyage.ship_position = voyage.expedition_position()
+	voyage.computer.configure("survey", 1)
+	voyage.resolve_expedition(observatory, 0)
+	_check(story.research.has("full_stellar_catalog"), "Data-defined research records a discovery in the journal")
+	var restored := Galaxy.Expeditions.new()
+	restored.restore(story.checkpoint(), world.systems, world.seed_text)
+	_check(restored.sites == story.sites and restored.results == story.results and restored.research == story.research,
+		"Expedition placement, choices and discoveries round trip by stable ID")
+	_check(story.restored and world.economy.news.any(func(line: String) -> bool: return line.contains("Расследование")),
+		"The restored device and the consequences of publishing the archive are recorded")
+
+
+func _test_relic_shot(voyage: Voyage) -> void:
+	var world := voyage.galaxy
+	voyage.current_system = 0
+	voyage._spawn_ship()
+	voyage.heading = voyage.ship_position.angle_to_point(voyage.station_position())
+	world.fitted_relic = Voyage.Relics.Relic.CORVUS
+	voyage.deck.power.energy = 100.0
+	voyage.weapon_cooldown = 0.0
+	_check(voyage.fire() and voyage.station_defense.burned and is_equal_approx(voyage.deck.power.energy, 6.0),
+		"Firing the equipped Corvus burns a station and draws ninety-four energy")
+	world.fitted_relic = -1
+	voyage._spawn_ship()
+
+
+func _test_fleet(game: Run) -> void:
+	var voyage := game.voyage
+	var world := voyage.galaxy
+	voyage._clear_enemies()
+	voyage.current_system = 0
+	voyage._spawn_ship()
+	voyage._moor_at_checkpoint()
+	world.credits = 300
+	voyage.hire_fleet(0)
+	_check(voyage.allies.size() == 2 and world.credits == 60, "Hiring deploys the two escort ships")
+	game._navigate(Run.Mode.TACTICAL)
+	var destination := voyage.ship_position + Vector2(-650, -150)
+	game._plot_fleet_order(destination)
+	var group: int = world.fleet[0].group
+	_check(game.space.tactical_open and game.get_tree().paused and voyage.fleet_orders[group].point == destination,
+		"A waypoint order is issued from the paused tactical map")
+	var target := voyage._spawn_enemy(voyage.ship_position + Vector2(500, 35), Voyage.Opponent.FIGHTER)
+	voyage.enemies.append(target)
+	game._plot_fleet_order(target.position)
+	_check(voyage.fleet_orders[group].order == Voyage.FleetOrder.ATTACK, "A target marker issues an attack order")
+	game._navigate(Run.Mode.FLIGHT)
+	_check(not game.space.tactical_open, "Returning to the flight view closes the tactical map")
+
+
+func _test_traffic(game: Run) -> void:
+	paused = false
+	var voyage := game.voyage
+	voyage._clear_enemies()
+	voyage.current_system = 0
+	voyage.galaxy.economy.open_starting_route(voyage.galaxy.systems, voyage.galaxy.itinerary, voyage.galaxy.day)
+	voyage._spawn_ship()
+	voyage._enter_traffic()
+	_check(is_instance_valid(voyage.merchant), "The starting hub has an independent merchant")
+	if not is_instance_valid(voyage.merchant):
+		return
+	var world := voyage.galaxy
+	var stations := world.systems.filter(func(star: Dictionary) -> bool: return not star.station.is_empty())
+	_check(stations.size() < world.systems.size() / 2, "Most systems in the generated galaxy have no base")
+	var shipment: Dictionary = voyage.merchant_state.shipment
+	_check(not shipment.is_empty() and shipment.route[0] == 0 and shipment.route[-1] == shipment.target,
+		"The starting merchant is assigned to a real interstellar supply route")
+	for index in range(1, shipment.route.size()):
+		_check(world.cost(shipment.route[index - 1], shipment.route[index]) > 0, "Convoys use valid jump legs")
+	voyage.ship_position = voyage.merchant.position + Vector2(-10, 0)
+	voyage.velocity = Vector2(35, 0)
+	var before_collision := voyage.ship_position
+	_check(voyage._resolve_merchant_collisions() and voyage.ship_position != before_collision,
+		"The player cannot pass through a merchant hull")
+	var integrity := voyage.merchant.deck.hull.integrity
+	voyage.ship_position = voyage.merchant.position + Vector2(-230, 0)
+	voyage.heading = 0.0
+	voyage.velocity = Vector2.ZERO
+	_check(voyage._launch_shot(Voyage.TEST_WEAPONS[0], voyage.body, voyage.body.model.muzzle, 0.0, false),
+		"A normal shot can reach an unallied freighter")
+	for step in 55:
+		voyage._advance_weapons(TICK)
+	_check(voyage.merchant.deck.hull.integrity < integrity, "Neutral merchant hulls physically stop ordinary gunfire")
+	voyage.ship_position = voyage.merchant.position
+	voyage.velocity = voyage.merchant.velocity
+	var credits := world.credits
+	var price := voyage.merchant_price()
+	var stock: int = voyage.merchant_state.stock
+	game._interact()
+	_check(game._merchant_panel.visible, "The contact action opens the merchant window")
+	game._merchant_buy.pressed.emit()
+	_check(world.credits == credits - price and voyage.merchant_state.stock == stock - 1,
+		"Buying from the physical merchant updates their stock and the player's balance")
+	game._back_one_level()
+	_check(not game._merchant_panel.visible, "Esc closes the merchant window")
+	_check(world.traffic.visits[voyage.merchant_state.key].stock == stock - 1,
+		"The new merchant inventory is recorded for saving")
+	voyage.merchant_state.ambush = true
+	voyage.merchant_state.approach_time = 4.0
+	voyage._advance_traffic(TICK)
+	_check(voyage.enemies.is_empty() and voyage.merchant_state.ambush,
+		"Pirates hold off while the convoy is within a base security radius")
+	voyage.merchant.position = voyage.station_position() + Vector2(1520, -450)
+	voyage.ship_position = voyage.merchant.position
+	voyage._advance_traffic(TICK)
+	_check(voyage.enemies.size() == 2 and voyage.enemies[0].pirate,
+		"The traveling merchant can be attacked by a pirate pair")
+	voyage._clear_enemies()
+	var reward := world.credits + 90
+	voyage._advance_traffic(TICK)
+	voyage._advance_traffic(TICK)
+	_check(world.credits == reward and voyage.merchant_state.paid, "Convoy rescue pays exactly once")
+	var manifest_index := world.economy.shipment_index(shipment)
+	_check(manifest_index >= 0 and world.economy.shipments[manifest_index].quantity == stock - 1,
+		"Onboard trade updates the amount en route to the destination")
+	for index in range(1, shipment.route.size()):
+		world.advance_day(shipment.route[index])
+		var in_transit := world.traffic.forecast(world.systems[shipment.route[index]], shipment.route[index], world.day,
+			world.seed_text, world.economy.shipments)
+		_check(in_transit.get("shipment", {}).get("id", "") == shipment.id,
+			"The same convoy appears along its scheduled interstellar route")
+	voyage.current_system = shipment.target
+	voyage._spawn_ship()
+	voyage._enter_traffic()
+	var supply: int = world.economy.inventories[shipment.target][shipment.good]
+	voyage.merchant.position = voyage.merchant_goal
+	voyage.ship_position = voyage.merchant_goal + Vector2(-620, 0)
+	voyage._advance_traffic(TICK)
+	_check(world.economy.shipment_index(shipment) < 0 and world.economy.inventories[shipment.target][shipment.good] == supply + stock - 1,
+		"Docking at the actual destination credits the station once with the carried inventory")
+	paused = false
+
+
+func _test_station_combat(voyage: Voyage) -> void:
+	var world := voyage.galaxy
+	var danger := -1
+	for sector in world.systems.size():
+		if world.systems[sector].get("tier", 0) == Voyage.Defense.Class.FORTRESS:
+			danger = sector
+			break
+	_check(danger >= 0, "A fortress is present")
+	if danger < 0:
+		return
+	voyage.current_system = danger
+	voyage._spawn_ship()
+	var defense := voyage.station_defense
+	var owner: int = world.systems[danger].owner
+	var escape := -1
+	for sector in world.systems.size():
+		if world.cost(danger, sector) > 0:
+			escape = sector
+			break
+	voyage.deck.engine_health = 1.0
+	voyage.fuel = Galaxy.FUEL_CAPACITY
+	var relic_test := Voyage.Defense.new(voyage.station_body, Voyage.Defense.Class.FORTRESS, {}, false)
+	relic_test.burn_electronics()
+	relic_test.recover(20)
+	_check(not relic_test.body.shield.active() and relic_test.hangar == 0.0, "Corvus causes permanent electronic loss")
+	for index in 5:
+		relic_test.neural_strike()
+	_check(relic_test.surrendered, "Sustained neural fire makes a fortress surrender")
+	relic_test.rift_strike(Voyage.Relics.RIFT_DAMAGE)
+	_check(relic_test.integrity == 6100.0 - Voyage.Relics.RIFT_DAMAGE and not relic_test.disabled(),
+		"Rift damages a fortress core directly")
+	voyage.station_body.shield = Voyage.Physics.Shield.new()
+	voyage.station_body.shield.capacity = Voyage.Defense.SHIELD_POINTS[defense.tier]
+	voyage.station_body.shield.reset()
+	_check(defense.integrity == Voyage.Defense.CORE_POINTS[Voyage.Defense.Class.FORTRESS],
+		"Fortresses start at their full integrity")
+	voyage.heading = voyage.ship_position.angle_to_point(voyage.station_position())
+	var shot := voyage._launch_shot(Voyage.TEST_WEAPONS[0], voyage.body, voyage.body.model.muzzle, voyage.heading, false)
+	for step in 90:
+		voyage._advance_weapons(TICK)
+	_check(shot and defense.body.shield.charge < defense.body.shield.capacity and not defense.aggressed,
+		"The first hit reaches a real station shield and gives the player a warning")
+	voyage._advance_station_defense(TICK)
+	_check(voyage.notice.contains("прекратите огонь"), "A warning precedes retaliation")
+	world.change_standing(owner, -85)
+	voyage._advance_station_defense(4.0)
+	_check(defense.alerted and not voyage.drones.is_empty() and not voyage.projectiles.is_empty(),
+		"A hostile fortress deploys drones and fires its own projectiles")
+	_check(voyage.jump_blocker(escape).contains("подавляет") and voyage.save_galaxy() == ERR_BUSY,
+		"An active fortress suppresses jumps and blocks saving")
+	voyage.ship_position = voyage.station_position() + Vector2(1400, 0)
+	voyage._advance_station_defense(TICK)
+	_check(not voyage.jump_blocker(escape).contains("подавляет"), "Leaving turret range lifts jump suppression")
+	voyage.ship_position = voyage.station_position() + Vector2(235, 0)
+	defense.strike(10000.0, 0.0, 0.0, Vector2.from_angle(-PI * 0.25))
+	voyage._advance_station_defense(TICK)
+	_check(defense.disabled() and voyage.station_loot_available(), "A destroyed station can be salvaged")
+	var balance := world.credits
+	voyage.interact()
+	_check(world.credits == balance + Voyage.Defense.LOOT_AMOUNT[defense.tier] and not voyage.station_loot_available(),
+		"Salvage can be collected once")
+	voyage._store_station_defense()
+	voyage._spawn_ship()
+	_check(voyage.station_defense.disabled() and voyage.station_defense.loot == 0,
+		"The station wreck and depleted salvage survive reentry")
+
+
+func _cleanup(world: Galaxy) -> void:
+	var directory := ProjectSettings.globalize_path(Galaxy.SAVE_DIR.path_join(world.party))
+	for filename in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(filename))
+	DirAccess.remove_absolute(directory)
+
+
+func _tick(voyage: Voyage, count: int) -> void:
+	for step in count:
+		voyage._physics_process(TICK)
+
+
+func _check(condition: bool, message: String) -> void:
+	if not condition:
+		failures += 1
+		push_error(message)
