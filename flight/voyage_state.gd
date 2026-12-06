@@ -2264,20 +2264,36 @@ func survey_system(destination: int) -> void:
 		return
 	galaxy.expeditions.discover(destination)
 	var star := system_data(destination)
-	var contacts: Array[String] = []
+	var hostile_signals := 0
+	var friendly_signals := 0
 	if destination == current_system:
-		if is_instance_valid(merchant):
-			contacts.append("%s · торговый" % merchant.call_sign)
 		for hostile in enemies:
-			contacts.append("%s · враждебный" % hostile.call_sign)
+			if not hostile.disabled():
+				hostile_signals += 1
 		for drone in drones:
-			contacts.append("Дрон · враждебный")
+			if not drone.disabled():
+				hostile_signals += 1
+		for ally in allies:
+			if not ally.disabled():
+				friendly_signals += 1
+		if is_instance_valid(merchant) and not merchant.disabled():
+			friendly_signals += 1
+	else:
+		var traffic := galaxy.traffic.forecast(star, destination, galaxy.day, galaxy.seed_text, galaxy.economy.shipments)
+		if traffic.get("fate", "") == "en_route":
+			friendly_signals += 1
+			if traffic.get("attacked", false) and not traffic.get("paid", false):
+				hostile_signals += 2
+		var hunt: Dictionary = galaxy.contracts.get(Galaxy.Contract.HUNT, {})
+		if hunt.get("target", -1) == destination and not hunt.get("ready", false):
+			hostile_signals += int(hunt.remaining)
+	var site := galaxy.expeditions.sites.find(destination)
+	var unknown_signals := 1 if site >= 0 and not galaxy.expeditions.results.has(site) else 0
 	var station: String = star.station
 	if galaxy.station_destroyed(destination):
-		station = "Обломки «%s»" % station
-	galaxy.surveys[destination] = {"day": galaxy.day, "elapsed": galaxy.elapsed, "contacts": contacts,
-		"station": station, "owner": star.owner, "hazard": star.get("hazard", Galaxy.Hazard.QUIET),
-		"materials": galaxy.economy.inventories.get(destination, PackedInt32Array()).duplicate()}
+		station = ""
+	galaxy.surveys[destination] = {"day": galaxy.day, "elapsed": galaxy.elapsed,
+		"hostile": hostile_signals, "friendly": friendly_signals, "unknown": unknown_signals, "station": station}
 	var survey: Dictionary = galaxy.contracts.get(Galaxy.Contract.SURVEY, {})
 	if survey.get("target", -1) == destination and not survey.get("ready", false):
 		_complete_contract(survey)

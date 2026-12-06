@@ -26,6 +26,9 @@ const LINE := Color("#30465c")
 const GRID := Color(0.47, 0.62, 0.78, 0.10)
 const ACCENT := Color("#78ead0")
 const AMBER := Color("#f7bf79")
+const HOSTILE_SIGNAL := Color("#ff8c85")
+const FRIENDLY_SIGNAL := Color("#86e5a0")
+const SURVEY_SECONDS := 0.9
 
 @onready var flight_view: Control = $FlightViewport
 @onready var flight_field: Node2D = $FlightViewport/FlightField
@@ -37,6 +40,8 @@ var plotted := PackedInt32Array()
 var _galaxy_zoom := 1.0
 var _galaxy_pan := Vector2.ZERO
 var _galaxy_hover := -1
+var _survey_elapsed := 0.0
+var survey_input := false
 var _hover_route := PackedInt32Array()
 var _map_touch_start := Vector2.INF
 var _map_dragged := false
@@ -45,6 +50,8 @@ var _font := ThemeDB.fallback_font
 
 
 func refresh() -> void:
+	if not map_open or not survey_input:
+		_set_galaxy_hover(-1)
 	flight_view.visible = not map_open
 	flight_field.voyage = voyage
 	flight_field.scale = Vector2.ONE * voyage.computer.zoom() if voyage != null else Vector2.ONE
@@ -72,14 +79,39 @@ func _zoom_galaxy(factor: float, anchor: Vector2) -> void:
 	_galaxy_zoom = clampf(_galaxy_zoom * factor, 0.45, 12.0)
 	var offset := anchor - GALAXY_FIELD.get_center()
 	_galaxy_pan = offset - (offset - _galaxy_pan) * _galaxy_zoom / old_zoom
+	_set_galaxy_hover(-1)
 	queue_redraw()
 
 
 func reset_map_zoom() -> void:
 	_galaxy_zoom = 1.0
 	_galaxy_pan = Vector2.ZERO
-	_galaxy_hover = -1
+	_set_galaxy_hover(-1)
 	_map_touch_start = Vector2.INF
+	queue_redraw()
+
+
+func center_on_system(index: int) -> void:
+	_galaxy_pan += GALAXY_FIELD.get_center() - _galaxy_point(index)
+	_set_galaxy_hover(-1)
+	queue_redraw()
+
+
+func _set_galaxy_hover(index: int) -> void:
+	if index == _galaxy_hover:
+		return
+	_galaxy_hover = index
+	_survey_elapsed = 0.0
+	_hover_route = voyage.plot_jump(index) if voyage != null and index >= 0 else PackedInt32Array()
+	queue_redraw()
+
+
+func _process(delta: float) -> void:
+	if not map_open or not survey_input or _survey_elapsed >= SURVEY_SECONDS or not voyage.can_survey(_galaxy_hover):
+		return
+	_survey_elapsed = minf(_survey_elapsed + delta, SURVEY_SECONDS)
+	if _survey_elapsed >= SURVEY_SECONDS:
+		voyage.survey_system(_galaxy_hover)
 	queue_redraw()
 
 
@@ -96,7 +128,7 @@ func _star_at(point: Vector2) -> int:
 
 func _pan_galaxy(delta: Vector2) -> void:
 	_galaxy_pan += delta
-	_galaxy_hover = -1
+	_set_galaxy_hover(-1)
 	queue_redraw()
 	get_viewport().set_input_as_handled()
 
@@ -123,10 +155,7 @@ func _galaxy_input(event: InputEvent) -> void:
 				_pan_galaxy(inverse.basis_xform(event.relative))
 		else:
 			var star := _star_at(point) if GALAXY_FIELD.has_point(point) else -1
-			if star != _galaxy_hover:
-				_galaxy_hover = star
-				_hover_route = voyage.plot_jump(star)
-				queue_redraw()
+			_set_galaxy_hover(star if survey_input else -1)
 		return
 	if not event is InputEventMouseButton:
 		return
@@ -285,10 +314,48 @@ func _galaxy_point(index: int) -> Vector2:
 	return _map_projection(voyage.galaxy.systems[index].map)
 
 
-func _map_projection(point: Vector2) -> Vector2:
+func _galaxy_scale() -> float:
 	var extent := voyage.galaxy.map_extent
-	var scale := minf((GALAXY_FIELD.size.x * 0.5 - 16.0) / extent.x, (GALAXY_FIELD.size.y * 0.5 - 16.0) / extent.y)
-	return GALAXY_FIELD.get_center() + _galaxy_pan + point * scale * _galaxy_zoom
+	return _galaxy_zoom * minf((GALAXY_FIELD.size.x * 0.5 - 16.0) / extent.x, (GALAXY_FIELD.size.y * 0.5 - 16.0) / extent.y)
+
+
+func _map_projection(point: Vector2) -> Vector2:
+	return GALAXY_FIELD.get_center() + _galaxy_pan + point * _galaxy_scale()
+
+
+static func clip_map_segment(start: Vector2, finish: Vector2) -> PackedVector2Array:
+	var direction := finish - start
+	var first := 0.0
+	var last := 1.0
+	for axis in 2:
+		if is_zero_approx(direction[axis]):
+			if start[axis] < GALAXY_FIELD.position[axis] or start[axis] > GALAXY_FIELD.end[axis]:
+				return PackedVector2Array()
+			continue
+		var entry: float = (GALAXY_FIELD.position[axis] - start[axis]) / direction[axis]
+		var exit: float = (GALAXY_FIELD.end[axis] - start[axis]) / direction[axis]
+		first = maxf(first, minf(entry, exit))
+		last = minf(last, maxf(entry, exit))
+		if first > last:
+			return PackedVector2Array()
+	return PackedVector2Array([start + direction * first, start + direction * last])
+
+
+func _jump_radius() -> float:
+	return minf(Voyage.Galaxy.RANGE, voyage.fuel * Voyage.Galaxy.FUEL_DISTANCE) * _galaxy_scale()
+
+
+func _draw_jump_range(center: Vector2) -> void:
+	var radius := _jump_radius()
+	if radius <= 0.0:
+		return
+	var previous := center + Vector2(radius, 0)
+	for step in range(1, 81):
+		var next := center + Vector2.from_angle(step * TAU / 80.0) * radius
+		var line := clip_map_segment(previous, next)
+		if not line.is_empty():
+			draw_line(line[0], line[1], Color(ACCENT, 0.58), 1.2, true)
+		previous = next
 
 
 func _draw_territories(world: Voyage.Galaxy) -> void:
@@ -313,19 +380,18 @@ func _draw_galaxy() -> void:
 	var world := voyage.galaxy
 	_draw_territories(world)
 	var current := voyage.current_system
+	_draw_jump_range(_galaxy_point(current))
 	var shipment: Dictionary = voyage.merchant_state.get("shipment", {})
 	var trade_route: PackedInt32Array = shipment.get("route", PackedInt32Array())
 	for index in range(1, trade_route.size()):
-		var origin := _galaxy_point(trade_route[index - 1])
-		var destination := _galaxy_point(trade_route[index])
-		if GALAXY_FIELD.has_point(origin) and GALAXY_FIELD.has_point(destination):
-			draw_dashed_line(origin, destination, Color("#f7b984"), 1.5, 6.0)
+		var line := clip_map_segment(_galaxy_point(trade_route[index - 1]), _galaxy_point(trade_route[index]))
+		if not line.is_empty():
+			draw_dashed_line(line[0], line[1], Color("#f7b984"), 1.5, 6.0)
 	var previous := current
 	for index in plotted:
-		var from := _galaxy_point(previous)
-		var to := _galaxy_point(index)
-		if GALAXY_FIELD.has_point(from) and GALAXY_FIELD.has_point(to):
-			draw_line(from, to, ACCENT, 1.6, true)
+		var line := clip_map_segment(_galaxy_point(previous), _galaxy_point(index))
+		if not line.is_empty():
+			draw_line(line[0], line[1], ACCENT, 1.6, true)
 		previous = index
 	for index in voyage.system_count():
 		var at := _galaxy_point(index)
@@ -341,9 +407,13 @@ func _draw_galaxy() -> void:
 		var extent := 15.0 if active else (10.0 if visited else 7.0)
 		if active:
 			draw_arc(at, 10.0, 0, TAU, 28, ACCENT if index == current else TEXT, 1.2, true)
-		elif world.cost(current, index) > 0:
+		elif world.cost(current, index) > 0 and world.cost(current, index) <= voyage.fuel:
 			draw_circle(at, 5.0, Color(tint, 0.45), false, 1.0, true)
 		_draw_sprite(STARS[star.star], at, extent, tint.lightened(0.18))
+		if index == _galaxy_hover and voyage.can_survey(index) and GALAXY_FIELD.grow(-16).has_point(at):
+			var progress := _survey_elapsed / SURVEY_SECONDS
+			draw_arc(at, 15.0, 0.0, TAU, 30, Color(LINE, 0.9), 2.0, true)
+			draw_arc(at, 15.0, -PI * 0.5, -PI * 0.5 + TAU * progress, 30, ACCENT, 2.2, true)
 
 
 func _draw_galaxy_info() -> void:
@@ -366,37 +436,34 @@ func _draw_galaxy_info() -> void:
 		lines.append("Маршрут · %d прыж. · %d топлива" % [_hover_route.size(), world.itinerary_cost(voyage.current_system, _hover_route)])
 	else:
 		lines.append("За радиусом прямого прыжка")
+	var colors: Array[Color] = []
+	var observation: Dictionary = world.surveys.get(index, {})
+	if observation.has("hostile") and (_survey_elapsed >= SURVEY_SECONDS or not voyage.can_survey(index)):
+		var chart := PackedStringArray([
+			"Враждебные сигнатуры · %d" % observation.hostile,
+			"Дружественные сигнатуры · %d" % observation.friendly,
+			"Неопознанные сигнатуры · %d" % observation.unknown,
+		])
+		colors.append_array([HOSTILE_SIGNAL, FRIENDLY_SIGNAL, AMBER])
+		if not observation.station.is_empty():
+			chart.append("База «%s»" % observation.station)
+			colors.append(TEXT)
+		chart.append_array(lines)
+		lines = chart
+	elif voyage.can_survey(index):
+		lines.append("Сканирование…")
 	var law := world.local_law(star.owner)
 	if not law.is_empty():
 		lines.append(law)
-	var observation: Dictionary = world.surveys.get(index, {})
-	if not observation.is_empty():
-		var minutes := int(observation.elapsed / 60.0)
-		lines.append("Скан · день %d · %02d:%02d · %d контактов" % [
-			observation.day, minutes / 60, minutes % 60, observation.contacts.size()])
-		lines.append(Voyage.Galaxy.HAZARDS[observation.get("hazard", 0)])
-		for contact in observation.contacts.slice(0, 4):
-			lines.append(contact)
-		var materials: PackedInt32Array = observation.get("materials", PackedInt32Array())
-		for kind in mini(materials.size(), Voyage.Galaxy.Economy.GOODS.size()):
-			if materials[kind] > 0:
-				lines.append("%s · %d" % [Voyage.Galaxy.Economy.GOODS[kind], materials[kind]])
-	if world.station_destroyed(index):
-		lines.append("Станция уничтожена")
-	elif not observation.is_empty() or world.visited.has(index):
-		lines.append("Станция " + star.station if not star.station.is_empty() else "Станций нет")
-	var site := world.expeditions.sites.find(index)
-	if site in world.expeditions.discovered:
-		lines.append(world.expeditions.title(site))
 	var height := 47.0 + lines.size() * 22.0
-	var at := _galaxy_point(index) + Vector2(16, 18)
+	var at := _galaxy_point(index) + Vector2(18, 19)
 	at = at.clamp(Vector2(10, 52), GALAXY_FIELD.end - Vector2(360, height + 5.0))
 	var bounds := Rect2(at, Vector2(352, height))
 	draw_rect(bounds, Color("#122335"))
 	draw_rect(bounds, Color("#43637c"), false)
 	_text(star.name, at + Vector2(13, 25), 19)
 	for row in lines.size():
-		_text(lines[row], at + Vector2(13, 49 + row * 22), 14, MUTED)
+		_text(lines[row], at + Vector2(13, 49 + row * 22), 14, colors[row] if row < colors.size() else MUTED)
 
 
 func _draw_galaxy_labels() -> void:

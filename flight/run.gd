@@ -34,7 +34,8 @@ var galaxy_ship := {}
 var _galaxy_station: GalaxyStation
 var _market: MarketPanel
 var _market_button: Button
-var _survey_button: Button
+var _map_search: LineEdit
+var _map_search_results: ItemList
 var _station_button: Button
 var _ship_hud: ShipHud
 var _scan_window: ScanWindow
@@ -267,6 +268,13 @@ func _refresh() -> void:
 		return
 	if crew_loss and deck.visible:
 		deck.queue_redraw()
+	var show_search := galaxy_world != null and mode == Mode.MAP and voyage.battle_result.is_empty() \
+		and not _galaxy_station.visible and not _computer_panel.visible and not _pause_overlay.visible
+	_map_search.visible = show_search
+	if not show_search:
+		_map_search.release_focus()
+		_map_search_results.hide()
+	space.survey_input = show_search
 	space.refresh()
 	_ship_hud.visible = mode in [Mode.FLIGHT, Mode.DECK] and (not voyage.in_arena or mode == Mode.FLIGHT)
 	_ship_hud.show_speed = mode == Mode.FLIGHT
@@ -302,9 +310,6 @@ func _refresh() -> void:
 		_market.present(voyage)
 	_market_button.visible = galaxy_world != null and voyage.has_galaxy_exchange() and mode == Mode.FLIGHT and not lost
 
-	_survey_button.visible = galaxy_world != null and mode == Mode.MAP and not lost and space.selected >= 0
-	_survey_button.disabled = not voyage.can_survey(space.selected)
-	_survey_button.tooltip_text = "" if not _survey_button.disabled else "Нужны сканер секторов в памяти и звезда в радиусе прыжка."
 	var journal_title := "Журнал"
 	if voyage.docked and mode == Mode.FLIGHT:
 		journal_title = "Верфь" if galaxy_world == null else "Журнал"
@@ -314,8 +319,6 @@ func _refresh() -> void:
 	var galaxy_map := galaxy_world != null and mode == Mode.MAP
 	_action.position = Vector2(924, 674) if galaxy_map else Vector2(846, 565)
 	_action.size = Vector2(176, 36) if galaxy_map else Vector2(252, 40)
-	_survey_button.position = Vector2(742, 674)
-	_survey_button.size = Vector2(176, 36)
 
 	_slot_button.visible = voyage.adventure != null and mode == Mode.FLIGHT and not lost
 	if _slot_button.visible:
@@ -437,8 +440,6 @@ func _build_run_overlays() -> void:
 	_computer_panel.hide()
 	add_child(_computer_panel)
 	_journal_button = _button("Журнал", Vector2(429, 638), Vector2(190, 34), _open_journal)
-	_survey_button = _button("Сканировать сектор", Vector2(816, 491), Vector2(252, 37), _survey_sector)
-	_survey_button.hide()
 	_station_button = _button("Станция", Vector2(624, 638), Vector2(150, 34), _open_station)
 	_map_toolbar = HBoxContainer.new()
 	_map_toolbar.position = Vector2(16, 674)
@@ -450,6 +451,26 @@ func _build_run_overlays() -> void:
 		control.custom_minimum_size = Vector2(80, 36)
 		control.reparent(_map_toolbar, false)
 	_map_toolbar.hide()
+	_map_search = LineEdit.new()
+	_map_search.position = Vector2(181, 8)
+	_map_search.size = Vector2(300, 34)
+	_map_search.placeholder_text = "Поиск системы по названию"
+	_map_search.clear_button_enabled = true
+	_map_search.text_changed.connect(_search_systems)
+	_map_search.text_submitted.connect(func(_query: String) -> void: _choose_search_result(0))
+	_map_search.mouse_entered.connect(space._set_galaxy_hover.bind(-1))
+	_map_search.hide()
+	add_child(_map_search)
+	_map_search_results = ItemList.new()
+	_map_search_results.position = Vector2(181, 43)
+	_map_search_results.size = Vector2(300, 40)
+	_map_search_results.z_index = 9
+	_map_search_results.item_clicked.connect(func(index: int, _at: Vector2, button: int) -> void:
+		if button == MOUSE_BUTTON_LEFT:
+			_choose_search_result(index))
+	_map_search_results.mouse_entered.connect(space._set_galaxy_hover.bind(-1))
+	_map_search_results.hide()
+	add_child(_map_search_results)
 	_galaxy_station = GalaxyStation.new()
 	_galaxy_station.position = Vector2(128, 99)
 	_galaxy_station.size = Vector2(864, 491)
@@ -824,9 +845,42 @@ func _overlay_style() -> StyleBoxFlat:
 	return style
 
 
-func _survey_sector() -> void:
-	if not _galaxy_station.visible:
-		voyage.survey_system(space.selected)
+func _search_systems(query: String) -> void:
+	_map_search_results.clear()
+	var prefix := query.strip_edges().to_lower()
+	if prefix.is_empty() or voyage.galaxy == null:
+		_map_search_results.hide()
+		return
+	var matches: Array[int] = []
+	for index in voyage.system_count():
+		var name: String = voyage.system_data(index).name
+		if prefix in name.to_lower():
+			matches.append(index)
+	matches.sort_custom(func(a: int, b: int) -> bool:
+		var first: String = voyage.system_data(a).name
+		var second: String = voyage.system_data(b).name
+		var a_prefix := first.to_lower().begins_with(prefix)
+		var b_prefix := second.to_lower().begins_with(prefix)
+		return a_prefix if a_prefix != b_prefix else first.naturalnocasecmp_to(second) < 0)
+	for index in matches:
+		_map_search_results.add_item(voyage.system_data(index).name)
+		_map_search_results.set_item_metadata(_map_search_results.item_count - 1, index)
+	if matches.is_empty():
+		_map_search_results.add_item("Системы не найдены")
+		_map_search_results.set_item_disabled(0, true)
+	_map_search_results.size.y = minf(_map_search_results.item_count * 27.0 + 10.0, 205.0)
+	_map_search_results.show()
+
+
+func _choose_search_result(index: int) -> void:
+	if index >= _map_search_results.item_count or _map_search_results.is_item_disabled(index):
+		return
+	var system: int = _map_search_results.get_item_metadata(index)
+	_map_search_results.hide()
+	_map_search.text = voyage.system_data(system).name
+	_map_search.release_focus()
+	space.center_on_system(system)
+	_select_destination(system)
 
 
 func _open_station() -> void:
@@ -844,6 +898,7 @@ func _open_galaxy_panel(at_station: bool, site := -1) -> void:
 	get_tree().paused = true
 	voyage.stop_laser()
 	_galaxy_station.open(voyage, at_station, site)
+	_refresh()
 
 
 func _open_journal() -> void:
@@ -1304,10 +1359,22 @@ func _input(event: InputEvent) -> void:
 	if is_instance_valid(_settings_overlay) and _settings_overlay.is_binding_key():
 		return
 	var is_key: bool = event is InputEventKey and event.pressed and not event.echo
+	if is_key and _map_search.visible and (_map_search.has_focus() or _map_search_results.visible):
+		if event.physical_keycode == KEY_ESCAPE:
+			_map_search.release_focus()
+			_map_search_results.hide()
+			get_viewport().set_input_as_handled()
+			return
+		if _map_search.has_focus():
+			return
 	if is_key and event.physical_keycode == KEY_ESCAPE:
 		_back_one_level()
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventMouseButton and event.pressed and _map_search_results.visible \
+			and not _map_search_results.get_global_rect().has_point(event.position) and not _map_search.get_global_rect().has_point(event.position):
+		_map_search_results.hide()
+		_map_search.release_focus()
 	var unobstructed_mouse: bool = event is InputEventMouseButton and event.pressed and (event.button_index > MOUSE_BUTTON_MIDDLE or not _over_interface())
 	if not is_key and not unobstructed_mouse:
 		return

@@ -135,6 +135,27 @@ func _test_session() -> void:
 	magnify.factor = 1.4
 	root.push_input(magnify, true)
 	_check(game.space._galaxy_zoom > 1.0, "A touchpad pinch zooms about the cursor")
+	var map_rect := Run.SpaceDisplay.GALAXY_FIELD
+	var field_center := map_rect.get_center()
+	var across := Run.SpaceDisplay.clip_map_segment(Vector2(-40, field_center.y), Vector2(1200, field_center.y))
+	var entering := Run.SpaceDisplay.clip_map_segment(Vector2(-40, field_center.y), field_center)
+	_check(across.size() == 2 and is_equal_approx(across[0].x, map_rect.position.x)
+		and is_equal_approx(across[1].x, map_rect.end.x) and not entering.is_empty() and entering[1] == field_center,
+		"Route legs retain the visible segment when one or both systems are offscreen")
+	var full_range := game.space._jump_radius()
+	var saved_fuel := voyage.fuel
+	voyage.fuel = 1
+	_check(game.space._jump_radius() > 0.0 and game.space._jump_radius() < full_range,
+		"The jump circle reflects the fuel available for a direct jump")
+	voyage.fuel = saved_fuel
+	var target_name: String = voyage.system_data(35).name
+	game._search_systems(target_name.to_upper())
+	for index in game._map_search_results.item_count:
+		if game._map_search_results.get_item_metadata(index) == 35:
+			game._choose_search_result(index)
+			break
+	_check(game.space.selected == 35 and game.space._galaxy_point(35).is_equal_approx(field_center),
+		"Case-insensitive map search selects and centers the requested system")
 	game.space.reset_map_zoom()
 	game._navigate(Run.Mode.FLIGHT)
 	game._open_journal()
@@ -208,7 +229,18 @@ func _test_session() -> void:
 	_check(not voyage.station_contracts().any(func(job: Dictionary) -> bool: return job.kind == Galaxy.Contract.SURVEY),
 		"Accepted unfinished contracts are kept out of the station listings")
 	voyage.computer.configure("survey", 1)
-	voyage.survey_system(survey_offer.target)
+	_check(world.cost(0, survey_offer.target) == 0 and not voyage.can_survey(survey_offer.target),
+		"Research contracts require a target beyond a direct jump from the issuing station")
+	var survey_route := world.itinerary(0, survey_offer.target)
+	voyage.current_system = survey_route[survey_route.size() - 2]
+	game._navigate(Run.Mode.MAP)
+	game.space._set_galaxy_hover(survey_offer.target)
+	game.space._process(Run.SpaceDisplay.SURVEY_SECONDS * 0.5)
+	_check(not world.surveys.has(survey_offer.target), "The scanner waits for the hover circle to fill")
+	game.space._process(Run.SpaceDisplay.SURVEY_SECONDS * 0.5)
+	_check(world.surveys.get(survey_offer.target, {}).has("unknown"), "A completed hover produces signature counts")
+	voyage.current_system = 0
+	game._navigate(Run.Mode.FLIGHT)
 	_check(voyage.station_contracts().any(func(job: Dictionary) -> bool: return job.kind == Galaxy.Contract.SURVEY and job.ready),
 		"A successful scan unlocks turn-in at the issuing station")
 	voyage.interact_with_contract(Galaxy.Contract.SURVEY)

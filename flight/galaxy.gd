@@ -369,14 +369,30 @@ func contract_offer(source: int, kind: int) -> Dictionary:
 	if _contract_closed(source, kind):
 		return {}
 	var candidates := PackedInt32Array()
-	for target in _links[source]:
-		if kind == Contract.SURVEY or systems[target].station.is_empty():
-			candidates.append(target)
+	if kind == Contract.SURVEY:
+		var reached := {source: true}
+		var frontier := PackedInt32Array([source])
+		for distance in range(1, 4):
+			var next := PackedInt32Array()
+			for system in frontier:
+				for neighbor in _links[system]:
+					if not reached.has(neighbor):
+						reached[neighbor] = true
+						next.append(neighbor)
+			if distance >= 2:
+				candidates.append_array(next)
+			frontier = next
+	else:
+		for target in _links[source]:
+			if systems[target].station.is_empty():
+				candidates.append(target)
 	if candidates.is_empty():
 		return {}
 	var target := candidates[posmod(hash([seed_text, source, kind]), candidates.size())]
+	var distance: Vector2 = systems[target].map - systems[source].map
+	var reward: int = [0, 150, 210, 105][kind] + 8 * ceili(distance.length() / FUEL_DISTANCE)
 	return {"source": source, "target": target, "owner": systems[source].owner,
-		"reward": [0, 150, 210, 105][kind] + 8 * cost(source, target), "remaining": 2, "ready": false}
+		"reward": reward, "remaining": 2, "ready": false}
 
 
 func _contract_closed(source: int, kind: int) -> bool:
