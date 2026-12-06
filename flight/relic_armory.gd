@@ -7,7 +7,7 @@ const COOLDOWN := [9.0, 8.0, 7.0]
 const RANGE := [1680.0, 840.0, 1440.0]
 const HALF_ANGLE := [0.14, 0.62, 0.0]
 const TINTS := [Color("#8de9ff"), Color("#eaa1ff"), Color("#ffb27b")]
-const FLASH_TIME := 0.55
+const FLASH_TIME := [0.94, 1.24, 0.82]
 const RIFT_DAMAGE := 1780.0
 
 const Combat = preload("res://flight/weapon_combat.gd")

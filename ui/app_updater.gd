@@ -4,15 +4,16 @@ const REPOSITORY := "Tsukengor/Eve-offline"
 const RELEASES := "https://github.com/" + REPOSITORY + "/releases/download/"
 const LATEST := "https://api.github.com/repos/" + REPOSITORY + "/releases/latest"
 const DIRECTORY := "user://updates"
-const POINTER := DIRECTORY + "/current.cfg"
 const PACK := "Eve-Offline.pck"
 const MAX_ARCHIVE := 120 * 1024 * 1024
 const HEADERS := ["User-Agent: Eve-Offline-Updater", "Accept: application/vnd.github+json"]
 
+var _directory := DIRECTORY
 var _current: String
 var _binary: String
 var _asset: String
 var _request: HTTPRequest
+var _installing := false
 
 
 func _ready() -> void:
@@ -33,7 +34,7 @@ func _ready() -> void:
 
 func _check() -> void:
 	var pointer := ConfigFile.new()
-	if pointer.load(POINTER) == OK:
+	if pointer.load(_directory.path_join("current.cfg")) == OK:
 		var installed := str(pointer.get_value("application", "tag", ""))
 		if newer(installed, _current) and _start_build(installed):
 			return
@@ -72,6 +73,7 @@ func _offer(tag: String) -> void:
 
 
 func _install(tag: String, dialog: ConfirmationDialog) -> void:
+	_installing = true
 	dialog.hide()
 	dialog.queue_free()
 	var status := AcceptDialog.new()
@@ -86,9 +88,10 @@ func _install(tag: String, dialog: ConfirmationDialog) -> void:
 		var pointer := ConfigFile.new()
 		pointer.set_value("application", "tag", tag)
 		if _start_build(tag):
-			pointer.save(POINTER)
+			pointer.save(_directory.path_join("current.cfg"))
 			return
 		error = "Не удалось запустить новую версию."
+	_installing = false
 	status.dialog_text = error
 	status.get_ok_button().disabled = false
 	status.confirmed.connect(status.queue_free)
@@ -100,7 +103,7 @@ func _download_build(tag: String) -> String:
 	var expected := checksum(hashes.get_string_from_utf8(), _asset)
 	if expected.is_empty():
 		return "Не удалось получить контрольную сумму обновления."
-	var target := ProjectSettings.globalize_path(DIRECTORY.path_join(tag))
+	var target := ProjectSettings.globalize_path(_directory.path_join(tag))
 	if DirAccess.make_dir_recursive_absolute(target) != OK:
 		return "Не удалось создать папку для обновления."
 	var archive := target.path_join("download.zip")
@@ -128,7 +131,7 @@ func _request_bytes(url: String, limit: int) -> PackedByteArray:
 
 
 func _start_build(tag: String) -> bool:
-	var folder := ProjectSettings.globalize_path(DIRECTORY.path_join(tag))
+	var folder := ProjectSettings.globalize_path(_directory.path_join(tag))
 	var binary := folder.path_join(_binary)
 	if not FileAccess.file_exists(binary) or not FileAccess.file_exists(folder.path_join(PACK)):
 		return false
@@ -138,6 +141,52 @@ func _start_build(tag: String) -> bool:
 		return false
 	get_tree().quit.call_deferred()
 	return true
+
+
+func can_remove_downloads() -> bool:
+	return not _installing and not _cached_builds().is_empty()
+
+
+func remove_downloads() -> bool:
+	if _installing:
+		return false
+	var failed := false
+	for tag in _cached_builds():
+		var target := _directory.path_join(tag)
+		for name in [PACK, "Eve-Offline.x86_64", "Eve-Offline.exe", "download.zip"]:
+			var file := target.path_join(name)
+			if FileAccess.file_exists(file) and DirAccess.remove_absolute(file) != OK:
+				failed = true
+		var folder := DirAccess.open(target)
+		if folder != null and folder.get_files().is_empty() and folder.get_directories().is_empty():
+			if DirAccess.remove_absolute(target) != OK:
+				failed = true
+	var pointer := ConfigFile.new()
+	if pointer.load(_directory.path_join("current.cfg")) == OK:
+		var tag := str(pointer.get_value("application", "tag", ""))
+		if _version(tag).size() == 3 and not FileAccess.file_exists(_directory.path_join(tag).path_join(PACK)):
+			if DirAccess.remove_absolute(_directory.path_join("current.cfg")) != OK:
+				failed = true
+	return not failed
+
+
+func _cached_builds() -> PackedStringArray:
+	var result := PackedStringArray()
+	var cache := DirAccess.open(_directory)
+	if cache == null:
+		return result
+	var running := OS.get_executable_path().get_base_dir().simplify_path()
+	for tag in cache.get_directories():
+		if _version(tag).size() != 3 or cache.is_link(tag):
+			continue
+		var target := _directory.path_join(tag)
+		if ProjectSettings.globalize_path(target).simplify_path() == running:
+			continue
+		for file in [PACK, "Eve-Offline.x86_64", "Eve-Offline.exe", "download.zip"]:
+			if FileAccess.file_exists(target.path_join(file)):
+				result.append(tag)
+				break
+	return result
 
 
 static func unpack(archive: String, target: String, binary: String) -> bool:

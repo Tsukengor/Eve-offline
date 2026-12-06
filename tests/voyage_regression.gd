@@ -507,6 +507,22 @@ func _test_application_updates() -> void:
 
 	var updater := RejectedUpdate.new()
 	root.add_child(updater)
+	updater._directory = folder
+	var cached := folder.path_join("v0.9.9")
+	DirAccess.make_dir_recursive_absolute(cached)
+	for path in [cached.path_join(binary), cached.path_join(pack), folder.path_join("checkpoint.save")]:
+		var marker := FileAccess.open(path, FileAccess.WRITE)
+		marker.store_string("fixture")
+	var marker_config := ConfigFile.new()
+	marker_config.set_value("application", "tag", "v0.9.9")
+	marker_config.save(folder.path_join("current.cfg"))
+	_check(updater.can_remove_downloads() and updater.remove_downloads() and not updater.can_remove_downloads()
+		and not FileAccess.file_exists(folder.path_join("current.cfg"))
+		and FileAccess.file_exists(folder.path_join("checkpoint.save")),
+		"Removing cached releases clears their launch pointer and preserves save files")
+	DirAccess.remove_absolute(folder.path_join("checkpoint.save"))
+	DirAccess.remove_absolute(folder)
+
 	updater._offer("v0.11.0")
 	var prompt := updater.get_child(-1) as ConfirmationDialog
 	prompt.confirmed.emit()

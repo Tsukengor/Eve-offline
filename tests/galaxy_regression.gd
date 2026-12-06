@@ -151,6 +151,13 @@ func _test_session() -> void:
 		"A successful scan unlocks turn-in at the issuing station")
 	voyage.interact_with_contract(Galaxy.Contract.SURVEY)
 	_check(not world.contracts.has(Galaxy.Contract.SURVEY), "Reporting the survey pays and clears the active contract")
+	_check(world.contract_offer(0, Galaxy.Contract.SURVEY).is_empty()
+		and voyage.journal_contracts().any(func(job: Dictionary) -> bool: return job.kind == Galaxy.Contract.SURVEY and job.result == "Сдано"),
+		"The contract appears in the journal and cannot be reissued at its source")
+	var saved_day := world.day
+	world.day += 3
+	_check(world.contract_offer(0, Galaxy.Contract.SURVEY).is_empty(), "A station does not regenerate solved contracts over time")
+	world.day = saved_day
 	var price := voyage.station_quote(Galaxy.Service.FUEL)
 	_check(price.x == 0, "A full fuel tank requires no service")
 	voyage.fuel = 15
@@ -239,6 +246,9 @@ func _test_session() -> void:
 		_check(is_equal_approx(loaded.deck.hull.integrity, 71.0) and is_equal_approx(loaded.deck.hull.rooms[0].oxygen, 0.41)
 			and is_equal_approx(loaded.deck.crew[0].health, 59.0) and is_equal_approx(loaded.body.shield.charge, 29.0)
 			and loaded.computer.enabled("objects"), "Loading preserves damage, crew, shield and computer settings")
+		_check(loaded.galaxy.contract_history == world.contract_history
+			and loaded.galaxy.contract_offer(0, Galaxy.Contract.SURVEY).is_empty(),
+			"Completed contracts remain in history and do not respawn when loading the galaxy")
 		_check(loaded.galaxy.economy.cargo[0] == 1 and loaded.galaxy.economy.shares.get(0) == 1,
 			"Loading preserves goods and shares")
 		_check(loaded.galaxy.refits[refit] == 1 and loaded.deck.crew.size() == headcount + 1,
@@ -315,18 +325,11 @@ func _test_fleet(game: Run) -> void:
 	world.credits = 300
 	voyage.hire_fleet(0)
 	_check(voyage.allies.size() == 2 and world.credits == 60, "Hiring deploys the two escort ships")
-	game._navigate(Run.Mode.TACTICAL)
-	var destination := voyage.ship_position + Vector2(-650, -150)
-	game._plot_fleet_order(destination)
-	var group: int = world.fleet[0].group
-	_check(game.space.tactical_open and game.get_tree().paused and voyage.fleet_orders[group].point == destination,
-		"A waypoint order is issued from the paused tactical map")
 	var target := voyage._spawn_enemy(voyage.ship_position + Vector2(500, 35), Voyage.Opponent.FIGHTER)
 	voyage.enemies.append(target)
-	game._plot_fleet_order(target.position)
-	_check(voyage.fleet_orders[group].order == Voyage.FleetOrder.ATTACK, "A target marker issues an attack order")
-	game._navigate(Run.Mode.FLIGHT)
-	_check(not game.space.tactical_open, "Returning to the flight view closes the tactical map")
+	voyage._advance_allies(TICK)
+	_check(voyage.allies.all(func(ship: Voyage.EnemyShip) -> bool: return ship.combat_target == target.body),
+		"The hired escort focuses on a nearby hostile in flight")
 
 
 func _test_traffic(game: Run) -> void:

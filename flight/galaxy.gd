@@ -66,6 +66,7 @@ const CONTRACT_TITLES := ["Доставка", "Сопровождение", "У�
 
 var delivery: Dictionary = {}
 var contracts: Dictionary[int, Dictionary] = {}
+var contract_history: Dictionary[Vector2i, Dictionary] = {}
 var day := 1
 var economy := Economy.new()
 var expeditions := Expeditions.new()
@@ -97,6 +98,7 @@ func generate(seed_value: String, count: int, empires: int, form: int, party_tit
 	defenses.clear()
 	delivery.clear()
 	contracts.clear()
+	contract_history.clear()
 	day = 1
 	crew_hires.clear()
 	refits = {"thrusters": 0, "reactor": 0, "shield": 0}
@@ -348,6 +350,8 @@ func local_law(owner: int) -> String:
 
 
 func delivery_offer(source: int) -> Dictionary:
+	if _contract_closed(source, Contract.DELIVERY):
+		return {}
 	var candidates := PackedInt32Array()
 	for target in _links[source]:
 		var station := systems[target]
@@ -355,22 +359,36 @@ func delivery_offer(source: int) -> Dictionary:
 			candidates.append(target)
 	if candidates.is_empty():
 		return {}
-	var target := candidates[posmod(hash([day, source]), candidates.size())]
+	var target := candidates[posmod(hash([seed_text, source]), candidates.size())]
 	return {"source": source, "target": target, "reward": 35 + 12 * cost(source, target), "owner": systems[source].owner}
 
 
 func contract_offer(source: int, kind: int) -> Dictionary:
 	if kind == Contract.DELIVERY:
 		return delivery_offer(source)
+	if _contract_closed(source, kind):
+		return {}
 	var candidates := PackedInt32Array()
 	for target in _links[source]:
 		if kind == Contract.SURVEY or systems[target].station.is_empty():
 			candidates.append(target)
 	if candidates.is_empty():
 		return {}
-	var target := candidates[posmod(hash([day, source, kind]), candidates.size())]
+	var target := candidates[posmod(hash([seed_text, source, kind]), candidates.size())]
 	return {"source": source, "target": target, "owner": systems[source].owner,
 		"reward": [0, 150, 210, 105][kind] + 8 * cost(source, target), "remaining": 2, "ready": false}
+
+
+func _contract_closed(source: int, kind: int) -> bool:
+	return contract_history.has(Vector2i(source, kind))
+
+
+func close_contract(kind: int, job: Dictionary, result: String) -> void:
+	var record := job.duplicate(true)
+	record.kind = kind
+	record.result = result
+	record.finished_day = day
+	contract_history[Vector2i(record.source, kind)] = record
 
 
 func station_destroyed(index: int) -> bool:
@@ -386,6 +404,7 @@ func finish_delivery(system: int) -> int:
 	var receiving_owner: int = systems[system].owner
 	if receiving_owner != delivery.owner:
 		change_standing(receiving_owner, DELIVERY_REPUTATION / 2)
+	close_contract(Contract.DELIVERY, delivery, "Сдано")
 	delivery.clear()
 	return reward
 
@@ -451,7 +470,7 @@ func write_slot(ship: Dictionary, automatic: bool) -> Error:
 	file.store_var({"version": SAVE_VERSION, "party": party, "title": title, "seed": seed_text,
 		"shape": shape, "empires": empire_count, "systems": systems, "visited": visited, "elapsed": elapsed,
 		"updated": stamp, "automatic": automatic, "beacon_calls": beacon_calls,
-		"credits": credits, "reputation": reputation, "surveys": surveys, "delivery": delivery, "contracts": contracts, "defenses": defenses,
+		"credits": credits, "reputation": reputation, "surveys": surveys, "delivery": delivery, "contracts": contracts, "contract_history": contract_history, "defenses": defenses,
 		"crew_hires": crew_hires, "refits": refits, "weapon_stock": weapon_stock, "fitted_weapon": fitted_weapon, "fitted_relic": fitted_relic, "fleet": fleet, "day": day, "economy": economy.checkpoint(), "expeditions": expeditions.checkpoint(), "traffic": traffic.checkpoint(), "system_name": systems[ship.system].name, "ship": ship})
 	error = file.get_error()
 	file.close()
@@ -476,6 +495,7 @@ func restore_world(data: Dictionary) -> void:
 	defenses.assign(data.get("defenses", {}))
 	delivery = data.get("delivery", {}).duplicate()
 	contracts.assign(data.get("contracts", {}))
+	contract_history.assign(data.get("contract_history", {}))
 	crew_hires.assign(data.get("crew_hires", {}))
 	refits = data.get("refits", {"thrusters": 0, "reactor": 0, "shield": 0}).duplicate()
 	weapon_stock.assign(data.get("weapon_stock", [0]))

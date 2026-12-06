@@ -26,7 +26,10 @@ var _consult: Button
 var _journal: VBoxContainer
 var _journal_tab: ScrollContainer
 var _expedition_tab: ScrollContainer
-var _journal_delivery: Label
+var _journal_jobs: VBoxContainer
+var _journal_sort := 0
+var _journal_kind := -1
+var _journal_status := 0
 var _turn_in: Button
 var _cancel_delivery: Button
 var _heading: Label
@@ -89,9 +92,15 @@ func _add_scroll_tab(title: String, content: VBoxContainer) -> ScrollContainer:
 func _build_journal() -> void:
 	_journal = VBoxContainer.new()
 	_journal_tab = _add_scroll_tab("Журнал", _journal)
-	_journal_delivery = Label.new()
-	_journal_delivery.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_journal.add_child(_journal_delivery)
+	var filters := HBoxContainer.new()
+	_journal.add_child(filters)
+	_journal_filter(filters, ["Сначала принятые", "Сначала ценные", "Ближайшие"], func(index: int) -> void: _journal_sort = index)
+	var types: Array = ["Все типы"]
+	types.append_array(Galaxy.CONTRACT_TITLES)
+	_journal_filter(filters, types, func(index: int) -> void: _journal_kind = index - 1)
+	_journal_filter(filters, ["Все статусы", "Доступные", "В работе", "Завершённые"], func(index: int) -> void: _journal_status = index)
+	_journal_jobs = VBoxContainer.new()
+	_journal.add_child(_journal_jobs)
 	_turn_in = _button("Сдать груз", delivery_turned_in.emit)
 	_journal.add_child(_turn_in)
 	_cancel_delivery = _button("Отказаться от доставки", delivery_cancelled.emit)
@@ -101,6 +110,17 @@ func _build_journal() -> void:
 	_journal.add_child(_research_log)
 	_consult = _button("Получить консультацию учёного", scientist_consulted.emit)
 	_journal.add_child(_consult)
+
+
+func _journal_filter(parent: HBoxContainer, labels: Array, selected: Callable) -> void:
+	var filter := OptionButton.new()
+	filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for label: String in labels:
+		filter.add_item(label)
+	filter.item_selected.connect(func(index: int) -> void:
+		selected.call(index)
+		_present_journal_contracts())
+	parent.add_child(filter)
 
 
 func _build_expedition() -> void:
@@ -248,18 +268,66 @@ func _present_journal(world: Galaxy) -> void:
 	_research_log.text = "
 ".join(entries)
 	_consult.visible = _voyage.can_consult_scientist()
-	var delivery := world.delivery
 	_turn_in.visible = _voyage.can_turn_in_delivery()
-	_cancel_delivery.visible = not delivery.is_empty() and not _turn_in.visible
+	_cancel_delivery.visible = not world.delivery.is_empty() and not _turn_in.visible
 	_cancel_delivery.disabled = not _voyage.galaxy_save_blocker().is_empty()
-	if delivery.is_empty():
-		_journal_delivery.text = "Грузовых заданий в работе нет."
-	else:
-		var destination := _voyage.system_data(delivery.target)
-		_journal_delivery.text = "Груз для станции «%s», система %s. Награда %d \uE000" % [
-			destination.station, destination.name, delivery.reward]
-		if world.station_destroyed(delivery.target):
-			_journal_delivery.text += " Станция уничтожена."
+	_present_journal_contracts()
+
+
+func _present_journal_contracts() -> void:
+	for child in _journal_jobs.get_children():
+		_journal_jobs.remove_child(child)
+		child.queue_free()
+	var jobs := _voyage.journal_contracts()
+	var reachable := {}
+	if _journal_sort == 2:
+		for job in jobs:
+			if not reachable.has(job.target):
+				var route := _voyage.galaxy.itinerary(_voyage.current_system, job.target)
+				reachable[job.target] = route.size()
+	jobs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if _journal_sort == 1 and a.reward != b.reward:
+			return a.reward > b.reward
+		if _journal_sort == 2 and reachable[a.target] != reachable[b.target]:
+			return reachable[a.target] < reachable[b.target]
+		return _journal_rank(a) < _journal_rank(b))
+	for job in jobs:
+		var state := _contract_status(job)
+		if _journal_kind >= 0 and job.kind != _journal_kind:
+			continue
+		if _journal_status != 0 and state != _journal_status:
+			continue
+		var issue := _voyage.system_data(job.source)
+		var destination := _voyage.system_data(job.target)
+		var item := Label.new()
+		item.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		item.text = "%s · %s · %d \uE000 · %s\nВыдано на станции «%s»" % [
+			Galaxy.CONTRACT_TITLES[job.kind], job.result, job.reward, destination.name, issue.station]
+		if job.kind == Galaxy.Contract.DELIVERY:
+			item.text += " · Пункт сдачи: «%s»" % destination.station
+			if _voyage.galaxy.station_destroyed(job.target):
+				item.text += " уничтожена"
+		_journal_jobs.add_child(item)
+		if state == 2 and job.get("ready", false) and job.source == _voyage.current_system and _voyage.station_access():
+			_journal_jobs.add_child(_button("Сдать задание", _voyage.interact_with_contract.bind(job.kind)))
+		_journal_jobs.add_child(HSeparator.new())
+	if _journal_jobs.get_child_count() == 0:
+		var empty := Label.new()
+		empty.text = "Заданий с такими фильтрами нет."
+		_journal_jobs.add_child(empty)
+
+
+func _contract_status(job: Dictionary) -> int:
+	if job.has("finished_day"):
+		return 3
+	if job.result == "Доступно":
+		return 1
+	return 4 if job.result == "Ожидает" else 2
+
+
+func _journal_rank(job: Dictionary) -> int:
+	const ORDER := [4, 2, 0, 1, 3]
+	return ORDER[_contract_status(job)]
 
 
 func _present_services(owner: int, station: bool) -> void:

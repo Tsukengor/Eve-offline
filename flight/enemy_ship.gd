@@ -9,7 +9,6 @@ const HIT_SECONDS := 0.23
 @export var call_sign := "Неизвестный корабль"
 @export var sprite: Texture2D
 @export var hull_wreck: Texture2D
-@export var crew_derelict: Texture2D
 @export var sprite_size := 76.0
 @export var weapon: WeaponProfile
 @export var model: Model = preload("res://flight/models/drill.tres")
@@ -30,6 +29,8 @@ var heading: float:
 var _crew_interval := 0.0
 var shot_requested := false
 var encounter_slot := -1
+var combat_target: Physics.Body
+var retreating := false
 var pirate := false
 var contract_pirate := false
 var conserving_power := false
@@ -64,7 +65,7 @@ func disabled() -> bool:
 	return deck.disabled() or deck.electronics_burned
 
 
-func advance(delta: float, target_position: Vector2, target_velocity: Vector2, guard := false) -> void:
+func advance(delta: float, target_position: Vector2, target_velocity: Vector2, guard := false, aim: Variant = null) -> void:
 	if disabled():
 		return
 	shot_requested = false
@@ -76,8 +77,8 @@ func advance(delta: float, target_position: Vector2, target_velocity: Vector2, g
 		_crew_interval = 0.45
 		_assign_crew()
 	if guard:
-		var course := ((target_position - position) * 0.46 + target_velocity).limit_length(135.0)
-		_fly_towards(delta, course, 0.80)
+		var course := ((target_position - position) * 0.70 + target_velocity).limit_length(195.0)
+		_fly_towards(delta, course, 0.86, aim)
 	else:
 		_steer(delta, target_position, target_velocity)
 	position += velocity * delta
@@ -141,6 +142,8 @@ func _avoid_wrecks(goal: Vector2) -> Vector2:
 	var closest := INF
 	var clearance := 0.0
 	for obstacle in obstacles:
+		if obstacle == body:
+			continue
 		var offset := obstacle.position - position
 		var radius := body.shield_radius() + obstacle.shield_radius()
 		var along := offset.dot(direction)

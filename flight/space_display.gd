@@ -1,8 +1,6 @@
 extends Node2D
 
 signal destination_selected(system: int)
-signal fleet_group_selected(group: int)
-signal fleet_order_plotted(point: Vector2)
 
 const Voyage = preload("res://flight/voyage_state.gd")
 const STARFIELD := preload("res://assets/flight/starfield.png")
@@ -28,16 +26,12 @@ const LINE := Color("#30465c")
 const GRID := Color(0.47, 0.62, 0.78, 0.10)
 const ACCENT := Color("#78ead0")
 const AMBER := Color("#f7bf79")
-const DANGER := Color("#ff8c85")
 
 @onready var flight_view: Control = $FlightViewport
 @onready var flight_field: Node2D = $FlightViewport/FlightField
 
 var voyage: Voyage
 var map_open := false
-var tactical_open := false
-var fleet_group := 0
-const TACTICAL_SCALE := 0.19
 var selected := -1
 var plotted := PackedInt32Array()
 var _galaxy_zoom := 1.0
@@ -51,7 +45,7 @@ var _font := ThemeDB.fallback_font
 
 
 func refresh() -> void:
-	flight_view.visible = not map_open and not tactical_open
+	flight_view.visible = not map_open
 	flight_field.voyage = voyage
 	flight_field.scale = Vector2.ONE * voyage.computer.zoom() if voyage != null else Vector2.ONE
 	flight_field.queue_redraw()
@@ -161,19 +155,6 @@ func _galaxy_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if tactical_open and is_visible_in_tree() and event is InputEventMouseButton and event.pressed:
-		var position: Vector2 = get_global_transform_with_canvas().affine_inverse() * event.position
-		if GALAXY_FIELD.has_point(position):
-			if event.button_index == MOUSE_BUTTON_RIGHT:
-				fleet_order_plotted.emit(voyage.ship_position + (position - GALAXY_FIELD.get_center()) / TACTICAL_SCALE)
-				get_viewport().set_input_as_handled()
-			elif event.button_index == MOUSE_BUTTON_LEFT:
-				for ally in voyage.allies:
-					if position.distance_to(_tactical_point(ally.position)) < 14:
-						fleet_group_selected.emit(voyage.fleet_roster()[ally.encounter_slot].group)
-						get_viewport().set_input_as_handled()
-						break
-		return
 	if not map_open or not is_visible_in_tree():
 		return
 	if voyage.galaxy != null:
@@ -191,9 +172,6 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	if voyage == null:
-		return
-	if tactical_open:
-		_draw_tactical()
 		return
 	var title: String = "Карта сектора" if map_open else "Система «%s»" % voyage.system_data(voyage.current_system).name
 	if map_open and voyage.galaxy != null:
@@ -219,56 +197,6 @@ func _draw() -> void:
 	_draw_flight_context()
 	_text(voyage.training_hint if voyage.in_training else (voyage.mission_line() if voyage.notice.is_empty() else voyage.notice), Vector2(16, 602), 15,
 		ACCENT if voyage.in_training else MUTED)
-
-
-func _tactical_point(at: Vector2) -> Vector2:
-	return GALAXY_FIELD.get_center() + (at - voyage.ship_position) * TACTICAL_SCALE
-
-
-func _draw_tactical() -> void:
-	_text("Тактическая карта", Vector2(17, 34), 25)
-	draw_texture_rect(STARFIELD, GALAXY_FIELD, false, Color("#738094"))
-	draw_rect(GALAXY_FIELD, LINE, false)
-	if voyage.galaxy_hazard() == Voyage.Galaxy.Hazard.ION:
-		draw_texture_rect(ION_CLOUD, GALAXY_FIELD, false, Color(0.53, 0.79, 1.0, 0.44))
-		_text("Ионные облака", Vector2(907, 105), 15, AMBER)
-	elif voyage.adventure != null and voyage.current_system == Voyage.Adventure.ION:
-		for cloud: Vector3 in Voyage.ION_CLOUDS:
-			var center := _tactical_point(voyage.station_position() + Vector2(cloud.x, cloud.y))
-			var bounds := Rect2(center - Vector2.ONE * cloud.z * TACTICAL_SCALE, Vector2.ONE * cloud.z * 2 * TACTICAL_SCALE)
-			if GALAXY_FIELD.encloses(bounds):
-				_draw_sprite(ION_CLOUD, center, bounds.size.x)
-	_draw_sprite(preload("res://assets/flight/rescue_ship.png"), GALAXY_FIELD.get_center(), 21.0)
-	if voyage.station_defense != null and not voyage.station_defense.disabled():
-		var position := _tactical_point(voyage.station_position())
-		if GALAXY_FIELD.grow(-20).has_point(position):
-			var color := DANGER if voyage.station_defense.alerted else AMBER
-			var radius := Voyage.Defense.GUN_RANGE * TACTICAL_SCALE
-			for segment in 55:
-				var start := position + Vector2.from_angle(segment * TAU / 55.0) * radius
-				var finish := position + Vector2.from_angle((segment + 1) * TAU / 55.0) * radius
-				if GALAXY_FIELD.has_point(start) and GALAXY_FIELD.has_point(finish):
-					draw_line(start, finish, Color(color, 0.40), 1.0, true)
-			_draw_sprite(preload("res://assets/flight/orbital_station.png"), position, 39)
-	for enemy in voyage.enemies:
-		var position := _tactical_point(enemy.position)
-		if GALAXY_FIELD.grow(-10).has_point(position):
-			draw_circle(position, 6.0, DANGER)
-	for ally in voyage.allies:
-		var position := _tactical_point(ally.position)
-		if not GALAXY_FIELD.grow(-10).has_point(position):
-			continue
-		var group: int = voyage.fleet_roster()[ally.encounter_slot].group
-		var tint := ACCENT if group == fleet_group else Color("#81a9e3")
-		_draw_sprite(ally.sprite, position, 17, tint)
-		draw_arc(position, 10.0, 0, TAU, 24, tint, 1.2, true)
-	var order: Dictionary = voyage.fleet_orders.get(fleet_group, {})
-	if not order.is_empty() and order.order != Voyage.FleetOrder.ESCORT:
-		var target := _tactical_point(order.point)
-		if GALAXY_FIELD.grow(-10).has_point(target):
-			draw_arc(target, 11.0, 0, TAU, 24, ACCENT, 1.3, true)
-	_text("Кораблей в строю: %d" % voyage.allies.size(), Vector2(24, 76), 16, ACCENT)
-	_text("ЛКМ — выбрать группу · ПКМ — движение или атака", Vector2(25, 649), 14, TEXT)
 
 
 func _draw_grid() -> void:

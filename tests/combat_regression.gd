@@ -239,8 +239,8 @@ func _check_ship_effects() -> void:
 	if voyage.wrecks.size() == 2:
 		var derelict := voyage.wrecks[0]
 		var wreck := voyage.wrecks[1]
-		_check(not derelict.broken_hull and wreck.broken_hull and derelict.texture == drill.crew_derelict
-			and wreck.texture == fighter.hull_wreck, "Crew loss and hull failure select different visuals")
+		_check(not derelict.broken_hull and wreck.broken_hull and derelict.texture == drill.sprite
+			and wreck.texture == fighter.hull_wreck, "Crew loss preserves the original paint while hull failure uses the wreck sprite")
 		var position := derelict.position
 		voyage._advance_wrecks(2.0)
 		_check(derelict.position == position + Vector2(16, 0) and derelict.age == 2.0,
@@ -674,22 +674,63 @@ func _check_emp_missile_guidance() -> void:
 
 
 func _check_arena_fleet_and_relics() -> void:
-	var voyage := _weapon_fixture(0)
 	for index in Voyage.Relics.TITLES.size():
-		voyage.select_test_weapon(Voyage.TEST_WEAPONS.size() + index)
-		voyage.deck.power.energy = 100.0
-		voyage.weapon_cooldown = 0.0
+		var voyage := _weapon_fixture(Voyage.TEST_WEAPONS.size() + index)
+		voyage.add_test_fleet(Voyage.Opponent.FIGHTER)
+		var ally := voyage.allies[0]
+		ally.position = voyage.ship_position + Vector2(180, 0)
+		ally.velocity = Vector2(68, 23)
+		var hostile := voyage.add_test_enemy(Voyage.Opponent.FIGHTER)
+		hostile.position = voyage.ship_position + Vector2(330, 0)
 		_check(voyage.selected_relic() == index and voyage.fire() and voyage.relic_flash_kind == index,
 			"Every archeotech weapon can be equipped and fired at the range")
+		if index == Voyage.Relics.Relic.CORVUS:
+			_check(ally.deck.electronics_burned and ally.deck.crew_alive() > 0,
+				"Corvus burns a friendly ship's electronics and leaves its crew alive")
+		elif index == Voyage.Relics.Relic.NEURAL:
+			_check(ally.deck.crew_alive() == 0 and ally.deck.hull.integrity == Hull.HULL_MAX,
+				"The Neural Burner kills allied crew without damaging the hull")
+		else:
+			_check(ally.deck.hull.integrity == 0.0 and hostile.deck.hull.integrity == Hull.HULL_MAX,
+				"The Rift hits the first hull even when a friendly ship intercepts the beam")
+			continue
+		var original_sprite := ally.sprite
+		voyage._retire_allies()
+		var wreck: Voyage.Wreck = voyage.wrecks.back()
+		var start := wreck.collider.position
+		voyage._advance_wrecks(TICK)
+		_check(wreck.texture == original_sprite and wreck.collider.position.is_equal_approx(start + Vector2(68, 23) * TICK),
+			"An intact disabled ship retains its sprite and drifts at the same velocity")
+
+	var voyage := _weapon_fixture(0)
 	voyage.add_test_fleet(Voyage.Opponent.FIGHTER)
 	voyage.add_test_fleet(Voyage.Opponent.MISSILE_FIGHTER)
-	_game._navigate(Run.Mode.TACTICAL)
-	var rally := voyage.ship_position + Vector2(250, -140)
-	_game._select_fleet_group(1)
-	_game._plot_fleet_order(rally)
-	_check(voyage.allies.size() == 4 and voyage.fleet_roster()[2].group == 1
-		and voyage.fleet_orders[1].point == rally, "The arena deploys two allied groups and accepts tactical orders")
-	_game._navigate(Run.Mode.TACTICAL)
+	var ally := voyage.allies[0]
+	var other := voyage.allies[1]
+	var enemy := voyage.add_test_enemy(Voyage.Opponent.FIGHTER)
+	ally.position = voyage.ship_position + Vector2(35, 0)
+	ally.velocity = Vector2(-85, 0)
+	_check(voyage._resolve_fleet_contacts(TICK), "The fleet collides with the player hull")
+	ally.position = voyage.ship_position + Vector2(330, 0)
+	other.position = voyage.ship_position + Vector2(180, 130)
+	enemy.position = ally.position + Vector2(32, 0)
+	enemy.velocity = Vector2(-90, 0)
+	var enemy_velocity := enemy.velocity
+	_check(voyage._resolve_fleet_contacts(TICK) and enemy.velocity != enemy_velocity,
+		"An ally and a hostile exchange momentum on contact")
+	enemy.position = ally.position + Vector2(90, 0)
+	_check(voyage._enemy_target(enemy, {}) == ally.body, "Hostiles target an exposed friendly escort")
+	voyage._advance_allies(TICK)
+	_check(other.combat_target == enemy.body, "The fleet engages threats without a manual order")
+	ally.deck.hull.integrity = Hull.HULL_MAX * 0.2
+	voyage._advance_allies(TICK)
+	_check(ally.retreating and ally.combat_target == null and other.combat_target == enemy.body,
+		"Critically damaged ships withdraw while their formation keeps fighting")
+	var flanker := voyage.add_test_enemy(Voyage.Opponent.FIGHTER)
+	flanker.position = voyage.ship_position + Vector2(0, 615)
+	voyage._advance_allies(TICK)
+	_check(other.combat_target == enemy.body and voyage.allies[2].combat_target == flanker.body,
+		"The second pair intercepts a threat on a different bearing")
 
 
 func _check_emp() -> void:

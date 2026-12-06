@@ -5,11 +5,12 @@ const Model = preload("res://flight/ship_model.gd")
 const Physics = preload("res://flight/ship_physics.gd")
 const SHIP := preload("res://assets/flight/rescue_ship.png")
 const PLAYER_WRECK := preload("res://assets/flight/rescue_wreck.png")
-const CREW_LOSS_FRAMES := preload("res://assets/flight/rescue_crew_loss.png")
 const ASTEROIDS := preload("res://assets/flight/asteroid_belt.png")
 const CONTAINER := preload("res://assets/flight/salvage_container.png")
 const EXPEDITION_DERELICT := preload("res://assets/flight/expedition_derelict.png")
-const RELIC_PULSE := preload("res://assets/flight/relic_pulse.png")
+const CORVUS_EFFECT := preload("res://assets/flight/relic_corvus_effect.png")
+const NEURAL_EFFECT := preload("res://assets/flight/relic_neural_effect.png")
+const RIFT_EFFECT := preload("res://assets/flight/relic_rift_effect.png")
 const GRAVITY_ANOMALY := preload("res://assets/flight/gravity_anomaly.png")
 const ACTIVE_STAR := preload("res://assets/flight/active_star.png")
 const ION_CLOUD := preload("res://assets/flight/ion_cloud.png")
@@ -23,7 +24,6 @@ const DISTRESS_STATION := preload("res://assets/flight/orbital_station_distress.
 const DOCK_CLAMPS := preload("res://assets/flight/docking_clamps.png")
 const HIT_FRAMES := preload("res://assets/flight/impact_frames.png")
 const WRECK_FRAMES := preload("res://assets/flight/ship_explosion_frames.png")
-const BLACKOUT_FRAMES := preload("res://assets/flight/crew_blackout_frames.png")
 const WARP_TRAIL := preload("res://assets/flight/warp_trail.png")
 const EXHAUST := preload("res://assets/flight/thruster.png")
 const MANEUVER_EXHAUST := preload("res://assets/flight/maneuver_thruster.png")
@@ -86,8 +86,9 @@ func _draw() -> void:
 	if voyage.deck.teleport_flash > 0.0:
 		_sprite(TELEPORT_FLASH, center, 94.0, Color(1.0, 1.0, 1.0, voyage.deck.teleport_flash))
 	if not voyage.battle_result.is_empty():
-		var dim := smoothstep(0.45, Voyage.DEFEAT_SECONDS, voyage.defeat_elapsed)
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.09, 0.028, 0.045, dim * 0.62))
+		if voyage.defeat_hull:
+			var dim := smoothstep(0.45, Voyage.DEFEAT_SECONDS, voyage.defeat_elapsed)
+			draw_rect(Rect2(Vector2.ZERO, size), Color(0.09, 0.028, 0.045, dim * 0.62))
 		return
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE / zoom)
 	size = frame.size
@@ -118,21 +119,53 @@ func _draw_relic_flash() -> void:
 	if voyage.relic_flash <= 0.0 or relic < 0:
 		return
 	var origin := _world_point(voyage.relic_origin)
-	var alpha := voyage.relic_flash / Voyage.Relics.FLASH_TIME
+	var bearing := voyage.relic_bearing
+	var progress: float = 1.0 - voyage.relic_flash / Voyage.Relics.FLASH_TIME[relic]
 	var reach: float = Voyage.Relics.RANGE[relic]
 	var half: float = Voyage.Relics.HALF_ANGLE[relic]
 	var tint: Color = Voyage.Relics.TINTS[relic]
-	if half > 0.0:
-		var shape := PackedVector2Array([origin])
-		for index in 24:
-			var bearing := voyage.relic_bearing + lerpf(-half, half, float(index) / 23.0)
-			shape.append(origin + Vector2.from_angle(bearing) * reach)
-		draw_colored_polygon(shape, Color(tint, alpha * 0.24))
-		shape.append(origin)
-		draw_polyline(shape, Color(tint, alpha * 0.76), 2.0, true)
-	draw_set_transform(origin, voyage.relic_bearing)
-	draw_texture_rect(RELIC_PULSE, Rect2(0, -6, reach, 12.0), false, Color(tint, alpha))
-	draw_set_transform(Vector2.ZERO)
+	match relic:
+		Voyage.Relics.Relic.CORVUS:
+			for ring in 3:
+				var age := progress * 1.34 - ring * 0.16
+				if age < 0.0 or age >= 1.0:
+					continue
+				var radius := maxf(24.0, age * reach)
+				var width := radius * tan(half) * 2.0
+				draw_set_transform(origin, bearing)
+				draw_texture_rect(CORVUS_EFFECT, Rect2(radius - 188.0, -width / 2.0, 188.0, width), false, Color(1, 1, 1, 1.0 - age))
+				draw_set_transform(Vector2.ZERO)
+				draw_arc(origin, radius, bearing - half, bearing + half, 28, Color(tint, 1.0 - age), 2.0, true)
+		Voyage.Relics.Relic.NEURAL:
+			for ring in 5:
+				var age := progress * 1.42 - ring * 0.1
+				if age < 0.0 or age >= 1.0:
+					continue
+				var radius := 20.0 + age * reach
+				var width := 1.0 + (1.0 - age) * 7.0
+				draw_arc(origin, radius, bearing - half, bearing + half, 54, Color(tint, (1.0 - age) * 0.42), width, true)
+				for ray in range(-2, 3):
+					var point := origin + Vector2.from_angle(bearing + float(ray) * half / 2.2) * radius
+					_sprite(NEURAL_EFFECT, point, 40.0 + 80.0 * age, Color(1, 1, 1, (1.0 - age) * 0.65))
+		Voyage.Relics.Relic.RIFT:
+			var length := voyage.relic_origin.distance_to(voyage.relic_end)
+			var extent := length * smoothstep(0.0, 0.14, progress)
+			var width := lerpf(73.0, 8.0, progress)
+			var glow := 1.0 - smoothstep(0.12, 1.0, progress)
+			draw_set_transform(origin, bearing)
+			draw_texture_rect(RIFT_EFFECT, Rect2(0, -width / 2.0, extent, width), false, Color(1, 1, 1, glow))
+			draw_set_transform(Vector2.ZERO)
+			draw_line(origin, origin + Vector2.from_angle(bearing) * extent, Color("#fff1da", glow), 1.5, true)
+	for impact in voyage.relic_impacts:
+		var age := progress - clampf(voyage.relic_origin.distance_to(impact) / reach * 0.50, 0.08, 0.50)
+		if age < 0.0:
+			continue
+		var point := _world_point(impact)
+		var radius := 18.0 + age * (180.0 if relic == Voyage.Relics.Relic.RIFT else 94.0)
+		var fade := 1.0 - smoothstep(0.04, 0.55, age)
+		draw_arc(point, radius, 0.0, TAU, 48, Color(tint, fade * 0.82), 2.0, true)
+		if relic == Voyage.Relics.Relic.NEURAL:
+			_sprite(NEURAL_EFFECT, point, radius * 2.0, Color(1, 1, 1, fade))
 
 
 func _draw_grid(size: Vector2) -> void:
@@ -250,7 +283,8 @@ func _draw_enemy(enemy: Voyage.EnemyShip, size: Vector2, allied := false) -> voi
 		return
 	var point := _world_point(enemy.position)
 	if allied:
-		draw_arc(point, 44.0, 0, TAU, 28, Color(VELOCITY_COLOR, 0.62), 1.0, true)
+		var tint := Color("#f7bf79") if enemy.retreating else VELOCITY_COLOR
+		draw_arc(point, 44.0, 0, TAU, 28, Color(tint, 0.72), 1.0, true)
 	var danger := Color("#ff8c85")
 	var visible := Rect2(Vector2.ZERO, size)
 	if visible.grow(48.0).has_point(point):
@@ -282,7 +316,7 @@ func _draw_enemy(enemy: Voyage.EnemyShip, size: Vector2, allied := false) -> voi
 			var field := enemy.body.shield
 			var ratio := field.charge / field.capacity
 			draw_rect(Rect2(point + Vector2(-24, 49), Vector2(48 * ratio, 2)), Color("#76ccf0") if field.active() else Color("#677d95"))
-		_centered(enemy.call_sign, point + Vector2(0, 65), danger)
+		_centered(enemy.call_sign + (" · отступает" if enemy.retreating else ""), point + Vector2(0, 65), danger)
 	if not Rect2(Vector2.ZERO, size).has_point(point):
 		_draw_threat(size, enemy)
 
@@ -382,8 +416,6 @@ func _draw_wrecks(size: Vector2) -> void:
 		draw_set_transform(Vector2.ZERO)
 		if wreck.broken_hull and wreck.age < 0.84:
 			_effect_frame(WRECK_FRAMES, int(wreck.age * 8.0 / 0.84), at, wreck.size * 2.1)
-		elif not wreck.broken_hull and wreck.age < 0.62:
-			_effect_frame(BLACKOUT_FRAMES, int(wreck.age * 4.0 / 0.62), at, wreck.size)
 
 
 func _effect_frame(atlas: Texture2D, index: int, point: Vector2, extent: float) -> void:
@@ -503,10 +535,7 @@ func _draw_player_defeat(body: Physics.Body) -> void:
 		_sprite(PLAYER_WRECK, Vector2.ZERO, 60.0)
 		_sprite(SHIP, Vector2.ZERO, 60.0, Color(1.0, 1.0, 1.0, 1.0 - smoothstep(0.0, 0.62, elapsed)))
 	else:
-		var frame_size := Vector2(CREW_LOSS_FRAMES.get_width() / 12.0, CREW_LOSS_FRAMES.get_height())
-		var extent := frame_size * 60.0 / frame_size.y
-		var index := mini(11, int(elapsed * 5.9))
-		draw_texture_rect_region(CREW_LOSS_FRAMES, Rect2(-extent * 0.5, extent), Rect2(Vector2(index * frame_size.x, 0), frame_size))
+		_sprite(SHIP, Vector2.ZERO, 60.0)
 	draw_set_transform(Vector2.ZERO)
 	if broken:
 		for index in range(3):
@@ -514,9 +543,6 @@ func _draw_player_defeat(body: Physics.Body) -> void:
 			if time >= 0.0 and time < 0.84:
 				var offset := Vector2(-9.0 + index * 8.0, 15.0 - index * 14.0).rotated(body.heading)
 				_effect_frame(WRECK_FRAMES, int(time / 0.84 * 8.0), at + offset, 95.0 + 20.0 * index)
-	elif elapsed < 1.72:
-		var time := fposmod(elapsed, 0.86)
-		_effect_frame(BLACKOUT_FRAMES, mini(3, int(time / 0.86 * 4.0)), at, 72.0 + elapsed * 18.0)
 
 
 func _draw_thrusters(body: Physics.Body) -> void:

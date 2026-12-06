@@ -19,7 +19,7 @@ const SHOT_SOUNDS := {
 	Voyage.WeaponProfile.Kind.RAIL: preload("res://assets/audio/rail_discharge.wav"),
 }
 
-enum Mode { FLIGHT, DECK, MAP, TACTICAL }
+enum Mode { FLIGHT, DECK, MAP }
 enum Session { CAMPAIGN, TRAINING, ARENA, ADVENTURE, GALAXY }
 
 @onready var voyage: Voyage = $Voyage
@@ -47,10 +47,6 @@ var _merchant_was_paused := false
 var _map_toolbar: HBoxContainer
 var _market_parent := false
 var _screen_history: Array[Mode] = []
-var _tactical_button: Button
-var _fleet_controls: Array[Control] = []
-var _fleet_group := 0
-var _fleet_groups: Array[Button] = []
 var _capture_select: OptionButton
 var _capture_button: Button
 var _galaxy_load: PanelContainer
@@ -170,8 +166,6 @@ func _ready() -> void:
 	voyage.weapon_fired.connect(_play_shot)
 	space.voyage = voyage
 	space.destination_selected.connect(_select_destination)
-	space.fleet_group_selected.connect(_select_fleet_group)
-	space.fleet_order_plotted.connect(_plot_fleet_order)
 	deck.reset_requested.connect(_reset)
 	voyage.changed.connect(_refresh)
 	voyage.defeat_started.connect(_show_defeat)
@@ -209,14 +203,12 @@ func _back_screen() -> void:
 
 
 func _switch_screen(destination: Mode) -> void:
-	if mode in [Mode.MAP, Mode.TACTICAL] and destination not in [Mode.MAP, Mode.TACTICAL]:
+	if mode == Mode.MAP and destination != Mode.MAP:
 		_leave_map(destination)
 		return
-	if destination in [Mode.MAP, Mode.TACTICAL]:
-		if mode not in [Mode.MAP, Mode.TACTICAL]:
-			_paused_before_map = get_tree().paused
-		if destination == Mode.MAP:
-			space.select_system(-1)
+	if destination == Mode.MAP:
+		_paused_before_map = get_tree().paused
+		space.select_system(-1)
 		get_tree().paused = true
 	mode = destination
 	_apply_mode()
@@ -243,7 +235,7 @@ func _return_to_flight() -> void:
 	_screen_history.clear()
 	_close_modes()
 	voyage.scan_enemy = false
-	if mode in [Mode.MAP, Mode.TACTICAL]:
+	if mode == Mode.MAP:
 		_leave_map(Mode.FLIGHT)
 	else:
 		mode = Mode.FLIGHT
@@ -254,7 +246,6 @@ func _apply_mode() -> void:
 	deck.visible = mode == Mode.DECK
 	space.visible = mode != Mode.DECK
 	space.map_open = mode == Mode.MAP
-	space.tactical_open = mode == Mode.TACTICAL
 	voyage.manual_control = mode == Mode.FLIGHT
 	for index in _nav:
 		_nav[index].set_pressed_no_signal(index == mode)
@@ -292,18 +283,18 @@ func _refresh() -> void:
 	_slow_button.set_pressed_no_signal(_slow_motion)
 	_slow_button.hide()
 	_set_shortcut(_computer_button, "Бортовой компьютер", "toggle_computer")
-	_space_pause.disabled = mode in [Mode.MAP, Mode.TACTICAL]
+	_space_pause.disabled = mode == Mode.MAP
 	var lost := not voyage.battle_result.is_empty()
 	_defeat_panel.visible = lost and voyage.defeat_elapsed >= Voyage.DEFEAT_SECONDS
 	if _defeat_panel.visible:
 		_defeat_title.text = "Корпус разрушен" if voyage.defeat_hull else "Экипаж погиб"
 		_defeat_retry.text = "С сохранения" if voyage.adventure != null or galaxy_world != null else "Заново"
-	_space_pause.disabled = lost or mode in [Mode.MAP, Mode.TACTICAL]
+	_space_pause.disabled = lost or mode == Mode.MAP
 	_slow_button.disabled = lost
 	for index in _nav:
 		_nav[index].disabled = lost or (index == Mode.MAP and (voyage.in_arena or voyage.in_training))
 	_journal_button.visible = not voyage.in_arena and mode in [Mode.MAP, Mode.FLIGHT] and not lost
-	_refresh_fleet_controls(lost)
+	_refresh_capture_controls(lost)
 	if _galaxy_station.visible:
 		_galaxy_station.present(voyage)
 	if _market.visible:
@@ -344,7 +335,7 @@ func _refresh() -> void:
 	_spawn_interceptor.disabled = _spawn_drill.disabled
 	_clear_targets.disabled = voyage.enemies.is_empty() and voyage.drones.is_empty() and voyage.projectiles.is_empty() and voyage.wrecks.is_empty()
 	_action.visible = mode in [Mode.FLIGHT, Mode.MAP] and not voyage.in_arena and not lost
-	if mode in [Mode.DECK, Mode.TACTICAL] or lost:
+	if mode == Mode.DECK or lost:
 		return
 	_action.tooltip_text = ""
 	if mode == Mode.MAP:
@@ -424,7 +415,7 @@ func _interact() -> void:
 
 
 func _toggle_pause() -> void:
-	if mode not in [Mode.MAP, Mode.TACTICAL] and voyage.battle_result.is_empty() and not _adventure_panel.visible and not _computer_panel.visible and not _hack_panel.visible and not _pause_overlay.visible \
+	if mode != Mode.MAP and voyage.battle_result.is_empty() and not _adventure_panel.visible and not _computer_panel.visible and not _hack_panel.visible and not _pause_overlay.visible \
 			and not _galaxy_station.visible and not _mission_journal.visible and not _market.visible \
 			and not _merchant_panel.visible:
 		get_tree().paused = not get_tree().paused
@@ -522,7 +513,7 @@ func _build_run_overlays() -> void:
 	add_child(_scan_window)
 	_build_mission_journal()
 	_build_merchant_panel()
-	_build_fleet_controls()
+	_build_capture_controls()
 	_build_pause()
 	if session == Session.GALAXY:
 		_build_galaxy_load()
@@ -640,38 +631,16 @@ func _close_market() -> void:
 		_close_journal()
 
 
-func _build_fleet_controls() -> void:
-	_tactical_button = _button("Тактическая карта", Vector2(930, 7), Vector2(173, 42), _navigate.bind(Mode.TACTICAL))
-	for index in 2:
-		var button := _button("Группа %d" % (index + 1), Vector2(24 + 128 * index, 661), Vector2(122, 34),
-			_select_fleet_group.bind(index), true)
-		_fleet_groups.append(button)
-		_fleet_controls.append(button)
-	_fleet_controls.append(_button("Приказ: сопровождать", Vector2(280, 661), Vector2(252, 37), _recall_fleet))
+func _build_capture_controls() -> void:
 	_capture_select = OptionButton.new()
-	_capture_select.position = Vector2(551, 661)
-	_capture_select.size = Vector2(252, 38)
+	_capture_select.position = Vector2(730, 598)
+	_capture_select.size = Vector2(170, 32)
 	add_child(_capture_select)
-	_capture_button = _button("Передать станцию", Vector2(818, 661), Vector2(252, 42), _transfer_station)
-	_fleet_controls.append(_capture_select)
-	_fleet_controls.append(_capture_button)
+	_capture_button = _button("Передать станцию", Vector2(908, 598), Vector2(193, 32), _transfer_station)
 
 
-func _refresh_fleet_controls(lost: bool) -> void:
-	_tactical_button.visible = (galaxy_world != null or voyage.in_arena) and mode != Mode.DECK and not lost
-	_tactical_button.text = "Закрыть тактическую карту" if mode == Mode.TACTICAL else "Тактическая карта"
-	for control in _fleet_controls:
-		control.visible = (galaxy_world != null or voyage.in_arena) and mode == Mode.TACTICAL and not lost
-	if mode != Mode.TACTICAL:
-		return
-	for index in _fleet_groups.size():
-		var count := 0
-		for state in voyage.fleet_roster():
-			if state.group == index:
-				count += 1
-		_fleet_groups[index].text = "Группа %d · %d" % [index + 1, count]
-		_fleet_groups[index].set_pressed_no_signal(index == _fleet_group)
-	_fleet_controls[2].disabled = voyage.allies.is_empty()
+func _refresh_capture_controls(lost: bool) -> void:
+	var visible := not lost and mode == Mode.FLIGHT
 	var recipients := voyage.capture_recipients()
 	var remembered := _capture_select.get_selected_id()
 	_capture_select.clear()
@@ -681,28 +650,8 @@ func _refresh_fleet_controls(lost: bool) -> void:
 		_capture_select.select(recipients.find(remembered))
 	elif not recipients.is_empty():
 		_capture_select.select(0)
-	_capture_select.visible = not recipients.is_empty()
+	_capture_select.visible = visible and not recipients.is_empty()
 	_capture_button.visible = _capture_select.visible
-
-
-func _select_fleet_group(group: int) -> void:
-	_fleet_group = group
-	space.fleet_group = group
-	_refresh()
-
-
-func _plot_fleet_order(point: Vector2) -> void:
-	if mode != Mode.TACTICAL or voyage.allies.is_empty():
-		return
-	var target := voyage._fleet_target(point)
-	if target != null:
-		voyage.order_fleet(_fleet_group, Voyage.FleetOrder.ATTACK, target.position)
-	else:
-		voyage.order_fleet(_fleet_group, Voyage.FleetOrder.MOVE, point)
-
-
-func _recall_fleet() -> void:
-	voyage.order_fleet(_fleet_group, Voyage.FleetOrder.ESCORT)
 
 
 func _transfer_station() -> void:
@@ -1254,7 +1203,7 @@ func _check_threats() -> void:
 	if threat and not _threat_announced and voyage.battle_result.is_empty():
 		_threat_announced = true
 		get_tree().paused = true
-		if mode in [Mode.MAP, Mode.TACTICAL]:
+		if mode == Mode.MAP:
 			_paused_before_map = true
 		_notify("Противники обнаружены", "threat:%d" % _threat_system, _threat_active.bind(_threat_system))
 
