@@ -3,6 +3,7 @@ extends RefCounted
 const GOODS := ["Топливные блоки", "Сплавы", "Электроника"]
 const BASE_PRICES := [6, 12, 20]
 const CARGO_LIMIT := 12
+const METAL_SAMPLE_PRICE := 48
 const DIVIDEND_PERIOD := 7
 const MAX_NEWS := 30
 const HISTORY_DAYS := 240
@@ -21,6 +22,7 @@ var companies: Array[Dictionary] = []
 var shipments: Array[Dictionary] = []
 var shares: Dictionary[int, int] = {}
 var cargo := PackedInt32Array([0, 0, 0])
+var metal_samples := 0
 var news: Array[String] = []
 var tracked := PackedInt32Array([0])
 
@@ -31,6 +33,7 @@ func generate(systems: Array[Dictionary]) -> void:
 	shipments.clear()
 	shares.clear()
 	cargo.fill(0)
+	metal_samples = 0
 	news.clear()
 	for index in systems.size():
 		if not systems[index].station.is_empty():
@@ -355,7 +358,7 @@ func _report(message: String) -> void:
 
 func checkpoint() -> Dictionary:
 	return {"stocks": inventories, "companies": companies, "shipments": shipments, "shares": shares,
-		"cargo": cargo, "news": news, "tracked": tracked}
+		"cargo": cargo, "metal_samples": metal_samples, "news": news, "tracked": tracked}
 
 
 func restore(saved: Dictionary, day: int, systems: Array[Dictionary]) -> void:
@@ -364,6 +367,7 @@ func restore(saved: Dictionary, day: int, systems: Array[Dictionary]) -> void:
 	shipments.assign(saved.shipments)
 	shares.assign(saved.shares)
 	cargo = saved.cargo
+	metal_samples = maxi(0, int(saved.get("metal_samples", 0)))
 	news.assign(saved.news)
 	for index in news.size():
 		news[index] = news[index].replace(" кр.", " \uE000")

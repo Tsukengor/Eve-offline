@@ -35,6 +35,7 @@ func _run() -> void:
 	_test_swap()
 	_test_pass_stationary()
 	_test_route_prefers_clear_path()
+	_test_route_ignores_landing_outside_grid()
 	_test_parallel_orders()
 	_test_workstation_poses()
 	_test_seated_animation()
@@ -293,6 +294,18 @@ func _test_route_prefers_clear_path() -> void:
 	_check(Vector2i(7, 7) in _sim.crew[0].route, "Congestion can make the clear detour cheaper")
 	_tick(320)
 	_check(_sim.crew[0].cell == Vector2i(14, 6), "The lower corridor reaches the same junction")
+
+
+func _test_route_ignores_landing_outside_grid() -> void:
+	_sim.reset()
+	_place(0, Vector2i(5, 5))
+	_place(1, Vector2i(6, 5))
+	var other := _sim.crew[1]
+	other.landing = _sim.ENGINE
+	_check(not _sim._grid.has_point(_sim._id(other.landing)), "The landing fixture is not a navigation point")
+	_sim.assign_order(0, Vector2i(8, 5))
+	_check(not _sim.crew[0].blocked, "A landing outside the navigation grid does not block another crew member")
+	_check(_sim._grid.get_point_weight_scale(_sim._id(other.cell)) == 1.0, "Replanning restores the occupied cell's weight")
 
 
 func _test_parallel_orders() -> void:

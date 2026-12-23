@@ -7,6 +7,8 @@ const SHIP := preload("res://assets/flight/rescue_ship.png")
 const PLAYER_WRECK := preload("res://assets/flight/rescue_wreck.png")
 const ASTEROIDS := preload("res://assets/flight/asteroid_belt.png")
 const CONTAINER := preload("res://assets/flight/salvage_container.png")
+const CLOAKED_HULL := preload("res://assets/flight/cloaked_derelict.png")
+const CLOAK_FRAMES := preload("res://assets/flight/cloaked_derelict_cloak.png")
 const EXPEDITION_DERELICT := preload("res://assets/flight/expedition_derelict.png")
 const CORVUS_EFFECT := preload("res://assets/flight/relic_corvus_effect.png")
 const NEURAL_EFFECT := preload("res://assets/flight/relic_neural_effect.png")
@@ -50,8 +52,19 @@ var voyage: Voyage
 var _font := ThemeDB.fallback_font
 
 
+var fleet_camera_offset := Vector2.ZERO
+
+
+func camera_center() -> Vector2:
+	return voyage.ship_position + fleet_camera_offset if voyage.fleet_arena else voyage.ship_position
+
+
 func world_to_screen(point: Vector2) -> Vector2:
-	return frame.size * 0.5 + (point - voyage.ship_position) * voyage.computer.zoom()
+	return frame.size * 0.5 + (point - camera_center()) * voyage.computer.zoom()
+
+
+func screen_to_world(point: Vector2) -> Vector2:
+	return camera_center() + (point - frame.size * 0.5) / voyage.computer.zoom()
 
 
 func _world_point(point: Vector2) -> Vector2:
@@ -75,13 +88,17 @@ func _draw() -> void:
 		_draw_enemy(voyage.merchant, size, true)
 	for ally in voyage.allies:
 		_draw_enemy(ally, size, true)
+	for guard in voyage.station_guards:
+		_draw_enemy(guard, size, true)
 	for hostile in voyage.enemies:
 		_draw_enemy(hostile, size)
 	for drone in voyage.drones:
 		_draw_drone(drone, size)
 	_draw_projectiles(size)
 	_draw_galaxy_expedition()
-	_draw_ship()
+	_draw_cloaked_derelict()
+	if not voyage.fleet_arena:
+		_draw_ship()
 	_draw_relic_flash()
 	if voyage.deck.teleport_flash > 0.0:
 		_sprite(TELEPORT_FLASH, center, 94.0, Color(1.0, 1.0, 1.0, voyage.deck.teleport_flash))
@@ -92,7 +109,8 @@ func _draw() -> void:
 		return
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE / zoom)
 	size = frame.size
-	_draw_computer(size)
+	if not voyage.fleet_arena:
+		_draw_computer(size)
 	if get_tree().paused:
 		_text("На паузе", Vector2(size.x - 116.0, 28), 15, ACCELERATION_COLOR)
 	elif voyage.simulation_speed < 1.0:
@@ -112,6 +130,24 @@ func _draw_galaxy_expedition() -> void:
 	draw_arc(point, 135, 0, TAU, 48, Color(VELOCITY_COLOR, 0.62 if usable else 0.19), 1.0, true)
 	if Rect2(Vector2.ZERO, frame.size / voyage.computer.zoom()).has_point(point):
 		_centered(story.title(site), point + Vector2(0, 94), VELOCITY_COLOR)
+
+
+func _draw_cloaked_derelict() -> void:
+	if not voyage.derelict_here():
+		return
+	var point := _world_point(voyage.derelict_position())
+	var phase := fposmod(voyage.galaxy.elapsed, Voyage.Galaxy.CloakedDerelict.CLOAK_PERIOD)
+	var visibility := (1.0 - smoothstep(0.9, 1.65, phase)) + smoothstep(4.05, 4.8, phase)
+	if visibility > 0.0:
+		_sprite(CLOAKED_HULL, point, 160.0, Color(1.0, 1.0, 1.0, visibility))
+	if phase >= 0.9 and phase < 2.0 or phase >= 3.8:
+		var cycle := phase - 0.9 if phase < 2.0 else 4.8 - phase
+		var frame_index := clampi(int(cycle * 8.0), 0, 7)
+		var extent := Vector2(128.0, 160.0)
+		draw_texture_rect_region(CLOAK_FRAMES, Rect2(point - extent * 0.5, extent),
+			Rect2(Vector2(frame_index * 128, 0), extent))
+	if voyage.derelict_contact() and visibility > 0.4:
+		_centered("Неизвестный корабль", point + Vector2(0, 91), VELOCITY_COLOR)
 
 
 func _draw_relic_flash() -> void:
@@ -169,7 +205,7 @@ func _draw_relic_flash() -> void:
 
 
 func _draw_grid(size: Vector2) -> void:
-	var origin := voyage.ship_position - size * 0.5
+	var origin := camera_center() - size * 0.5
 	var start := Vector2(fposmod(-origin.x, GRID_PITCH), fposmod(-origin.y, GRID_PITCH))
 	var x := start.x
 	while x < size.x:
@@ -182,32 +218,39 @@ func _draw_grid(size: Vector2) -> void:
 
 
 func _draw_environment(size: Vector2) -> void:
-	if voyage.galaxy != null:
+	if voyage.galaxy != null or voyage.fleet_arena:
+		var elapsed := voyage.fleet_environment_time if voyage.fleet_arena else voyage.galaxy.elapsed
 		match voyage.galaxy_hazard():
 			Voyage.Galaxy.Hazard.ION:
-				if voyage.distance_to_station() > 270.0:
+				if voyage.fleet_arena:
+					var center := _world_point(voyage.environment_origin())
+					draw_texture_rect(ION_CLOUD, Rect2(Vector2.ZERO, size), false, Color(0.65, 0.87, 1.0, 0.25))
+					draw_circle(center, 300.0, Color(0.035, 0.065, 0.10, 0.65), true, -1.0, true)
+					draw_arc(center, 300.0, 0.0, TAU, 96, Color(0.55, 0.78, 0.92, 0.50), 1.0, true)
+				elif voyage.distance_to_station() > 270.0:
 					draw_texture_rect(ION_CLOUD, Rect2(Vector2.ZERO, size), false, Color(0.65, 0.87, 1.0, 0.30))
 			Voyage.Galaxy.Hazard.GRAVITY:
 				var at := _world_point(voyage.gravity_center())
-				draw_set_transform(at, voyage.galaxy.elapsed * 0.13)
+				draw_set_transform(at, elapsed * 0.13)
 				_sprite(GRAVITY_ANOMALY, Vector2.ZERO, 210.0, Color(1.0, 0.92, 1.0, 0.78))
 				draw_set_transform(Vector2.ZERO)
 			Voyage.Galaxy.Hazard.ACTIVE:
-				var at := _world_point(voyage.station_position() + Vector2(1020.0, -640.0))
-				var pulse := 0.83 + 0.12 * sin(voyage.galaxy.elapsed * 2.8)
+				var offset := Vector2(330, -220) if voyage.fleet_arena else Vector2(1020.0, -640.0)
+				var at := _world_point(voyage.environment_origin() + offset)
+				var pulse := 0.83 + 0.12 * sin(elapsed * 2.8)
 				_sprite(ACTIVE_STAR, at, 340.0, Color(1.0, pulse, pulse, 0.75))
 				draw_rect(Rect2(Vector2.ZERO, size), Color(0.95, 0.24, 0.11, 0.095))
-	if voyage.adventure == null:
-		return
 	var available := Rect2(Vector2.ZERO, size)
-	if voyage.current_system == Voyage.Adventure.ION:
+	if voyage.has_local_ion_clouds():
 		for cloud: Vector3 in Voyage.ION_CLOUDS:
-			var center := _world_point(voyage.station_position() + Vector2(cloud.x, cloud.y))
+			var center := _world_point(voyage.environment_origin() + Vector2(cloud.x, cloud.y))
 			if available.grow(cloud.z).has_point(center):
 				_sprite(ION_CLOUD, center, cloud.z * 2.0)
 				for segment in range(18):
 					var start := TAU * segment / 18.0
 					draw_arc(center, cloud.z, start, start + 0.20, 6, Color("#4c758e"), 1.0, true)
+	if voyage.adventure == null:
+		return
 	for item: Voyage.Adventure.SalvageCrate in voyage.adventure.containers.get(voyage.current_system, []):
 		var point := _world_point(item.position)
 		if not available.grow(15.0).has_point(point):
@@ -282,8 +325,10 @@ func _draw_enemy(enemy: Voyage.EnemyShip, size: Vector2, allied := false) -> voi
 	if not is_instance_valid(enemy) or enemy.disabled():
 		return
 	var point := _world_point(enemy.position)
+	if enemy.body.fleet_side >= 0:
+		draw_arc(point, 37.0, 0, TAU, 28, Voyage.FLEET_COLORS[enemy.body.fleet_side], 1.5, true)
 	if allied:
-		var tint := Color("#f7bf79") if enemy.retreating else VELOCITY_COLOR
+		var tint := Color("#f7bf79") if enemy.retreating or enemy.station_guard else VELOCITY_COLOR
 		draw_arc(point, 44.0, 0, TAU, 28, Color(tint, 0.72), 1.0, true)
 	var danger := Color("#ff8c85")
 	var visible := Rect2(Vector2.ZERO, size)
@@ -293,7 +338,16 @@ func _draw_enemy(enemy: Voyage.EnemyShip, size: Vector2, allied := false) -> voi
 		var condition := enemy.deck.hull.integrity / Voyage.DeckSimulation.Hull.HULL_MAX
 		var damaged := Color.WHITE.lerp(danger, (1.0 - condition) * 0.55)
 		var flash := enemy.hit_remaining / Voyage.EnemyShip.HIT_SECONDS
-		_sprite(enemy.sprite, Vector2.ZERO, enemy.sprite_size, damaged.lerp(Color("#fff4d5"), flash * 0.65))
+		var paint := damaged.lerp(Color("#fff4d5"), flash * 0.65)
+		if enemy.weapon_frames != null:
+			var frame_index := int(enemy.animation_time * 7.0) % 4
+			if enemy.flash_remaining > 0.0:
+				frame_index = 3
+			var side := enemy.sprite_size
+			draw_texture_rect_region(enemy.weapon_frames, Rect2(-side * 0.5, -side * 0.5, side, side),
+				Rect2(frame_index * 64, 0, 64, 64), paint)
+		else:
+			_sprite(enemy.sprite, Vector2.ZERO, enemy.sprite_size, paint)
 		if enemy.hit_remaining > 0.0:
 			var index := mini(4, int((1.0 - flash) * 5.0))
 			_effect_frame(HIT_FRAMES, index, enemy.hit_side * enemy.sprite_size * 0.35, 34.0)
@@ -507,6 +561,16 @@ func _draw_ship() -> void:
 	var spool := voyage.jump_spool()
 	var direction := Vector2.from_angle(body.heading)
 	var launch := 360.0 * stretch * stretch
+	var arrival := voyage.warp_arrival_remaining / Voyage.WARP_ARRIVAL_SECONDS
+	if arrival > 0.0:
+		var offset := direction * 210.0 * arrival * arrival
+		draw_set_transform(hull_center - offset, body.heading)
+		draw_texture_rect(WARP_TRAIL, Rect2(-100.0 - 165.0 * arrival, -18.0, 100.0 + 165.0 * arrival, 36.0),
+			false, Color(0.52, 0.85, 1.0, arrival * 0.75))
+		draw_set_transform(Vector2.ZERO)
+		draw_arc(hull_center, lerpf(118.0, 24.0, arrival), 0.0, TAU, 36, Color(0.62, 0.9, 1.0, arrival * 0.85), 2.0, true)
+		hull_center -= offset
+		stretch = arrival * 0.77
 	var tint := Color.WHITE if healthy else Color("#f8c599")
 	if voyage.jump_target >= 0:
 		var exhaust := 18.0 + 92.0 * spool + launch

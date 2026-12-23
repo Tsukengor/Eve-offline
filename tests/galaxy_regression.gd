@@ -26,8 +26,8 @@ func _test() -> void:
 		for star in world.systems:
 			if star.owner >= 0:
 				owners[star.owner] = true
-		_check(owners.size() == 6 and world.territories.size() == 6, "All requested empires have borders")
-		for territory in world.territories.values():
+		_check(owners.size() == 6 and world.territorial_seats.size() == 6, "All requested empires have borders")
+		for territory in world.territory_cells:
 			_check(territory.size() >= 3, "The territorial polygon has a visible area")
 		for index in range(1, world.systems.size()):
 			var route := world.itinerary(0, index)
@@ -36,11 +36,80 @@ func _test() -> void:
 				break
 		if form == 1:
 			_check(world.map_extent.x > world.map_extent.y * 1.8, "The Milky Way is a band of stars")
+	_test_politics()
 	_test_save_removal()
 	await _test_session()
 	if failures == 0:
 		print("Galaxy regression checks passed.")
 	quit(failures)
+
+
+func _test_politics() -> void:
+	var world := Galaxy.new()
+	world.generate("politics", Galaxy.MIN_SYSTEMS, 2, 0, "Дипломатия")
+	world.systems.resize(6)
+	for sector in world.systems.size():
+		var star := world.systems[sector]
+		star.owner = -1 if sector == 0 else (0 if sector == 1 else 1)
+		star.station = "База" if sector in [1, 4, 5] else ""
+		star.capital = sector == 1
+		star.tier = 2 if sector in [1, 4] else 1
+		star.map = Vector2(float([-5, 0, 2, 4, 6, 9][sector]), 0.0)
+	world._rebuild_links()
+	var politics := world.politics
+	politics.initialize(world)
+	_check(is_equal_approx(politics.influence[2][0], 4.0 * politics.influence[3][0]),
+		"Doubling the distance quarters a station's influence")
+	_check(politics.garrison(world, 1) == 10 and politics.garrison(world, 4) in [4, 5],
+		"Capitals have ten ships and forts have four or five")
+	for day in Galaxy.Politics.TRANSFER_DAYS - 1:
+		politics._advance_control(world)
+	_check(world.systems[2].owner == 1 and politics.pressure[2].days == Galaxy.Politics.TRANSFER_DAYS - 1,
+		"The stronger state must maintain its lead for the full transfer period")
+	world.defenses[1] = {"integrity": 0.0}
+	politics.refresh(world)
+	politics._advance_control(world)
+	_check(not politics.pressure.has(2) and is_zero_approx(politics.influence[2][0]),
+		"Losing the influence source resets the transfer countdown")
+	world.defenses.erase(1)
+	politics.refresh(world)
+	for day in Galaxy.Politics.TRANSFER_DAYS:
+		politics._advance_control(world)
+	_check(world.systems[2].owner == 0 and not politics.pressure.has(2),
+		"Continuous influence changes territorial ownership and clears the countdown")
+
+	var pair := Vector2i(0, 1)
+	politics.relations[pair] = -30
+	var before := politics.relation(0, 1)
+	world.close_contract(Galaxy.Contract.DELIVERY, {"source": 1, "target": 5, "owner": 0, "target_owner": 1}, "Сдано")
+	_check(politics.relation(1, 0) == before + 8, "Cross-border quests change a shared diplomatic relationship")
+	politics.apply_event(world, Galaxy.Politics.PIRATE_EVENT, 1, 5)
+	var traffic := world.traffic.forecast(world.systems[5], 5, world.day, world.seed_text, [],
+		politics.pirate_pressure(5, 1))
+	_check(traffic.get("ambush", false) and politics.relation(0, 1) < before,
+		"Pirate funding worsens relations and creates a real convoy ambush")
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	politics.relations[pair] = -80
+	politics._start_campaign(world, politics._borders(world), rng)
+	_check(not politics.campaigns.is_empty(), "A hostile neighbor can dispatch an invasion")
+	if not politics.campaigns.is_empty():
+		var operation: Dictionary = politics.campaigns.values()[0]
+		var copy := Galaxy.Politics.new()
+		copy.initialize(world, politics.checkpoint().duplicate(true))
+		_check(copy.checkpoint() == politics.checkpoint(), "Diplomatic saves preserve pending campaigns and events")
+		world.day = operation.arrival
+		politics.relations[pair] = 0
+		politics._resolve_campaigns(world, rng)
+		_check(politics.campaigns.is_empty() and world.systems[operation.target].owner == operation.rival,
+			"A diplomatic thaw cancels a pending invasion without taking territory")
+		politics.relations[pair] = -80
+		politics.campaigns[3] = {"source": 1, "target": 3, "actor": 0, "rival": 1,
+			"ships": 6, "arrival": world.day, "relief": PackedInt32Array()}
+		politics._resolve_campaigns(world, rng)
+		_check(world.systems[3].owner == 0 and politics.campaigns.is_empty(),
+			"A stronger attacking fleet can seize a system")
 
 
 func _test_save_removal() -> void:
@@ -299,6 +368,8 @@ func _test_session() -> void:
 	_check(voyage.current_system == route[0] and voyage.jump_target == -1 and voyage.transit_remaining > 0.0,
 		"The ship is briefly present in the intermediate system")
 	var remaining := voyage.fuel
+	_check(voyage.warp_arrival_remaining == Voyage.WARP_ARRIVAL_SECONDS
+		and voyage.transit_remaining >= voyage.warp_arrival_remaining, "Every leg starts an arrival animation and leaves it time to finish")
 	voyage.cancel_jump()
 	_tick(voyage, 120)
 	_check(voyage.current_system == route[0] and voyage.fuel == remaining, "Stopping keeps the current system and unspent fuel")
@@ -522,6 +593,15 @@ func _test_station_combat(voyage: Voyage) -> void:
 	voyage.current_system = danger
 	voyage._spawn_ship()
 	var defense := voyage.station_defense
+	voyage._enter_station_guards()
+	_check(voyage.station_guards.size() == world.politics.garrison(world, danger)
+		and voyage.station_guards.size() >= 4, "Station fleets deploy real ships in the scene")
+	var guard := voyage.station_guards[0]
+	var before_guard := guard.position
+	for step in 30:
+		voyage._advance_station_guards(TICK)
+	_check(guard.position.distance_to(before_guard) > 0.1 and voyage.enemies.is_empty(),
+		"Station fleets patrol as neutral ships before activation")
 	var owner: int = world.systems[danger].owner
 	var escape := -1
 	for sector in world.systems.size():
@@ -557,6 +637,9 @@ func _test_station_combat(voyage: Voyage) -> void:
 	voyage._advance_station_defense(4.0)
 	_check(defense.alerted and not voyage.drones.is_empty() and not voyage.projectiles.is_empty(),
 		"A hostile fortress deploys drones and fires its own projectiles")
+	voyage._advance_station_guards(TICK)
+	_check(guard in voyage.enemies and voyage.station_guards.is_empty(),
+		"An alerted hostile fortress sends its garrison into the existing battle simulation")
 	_check(voyage.jump_blocker(escape).contains("подавляет") and voyage.save_galaxy() == ERR_BUSY,
 		"An active fortress suppresses jumps and blocks saving")
 	voyage.ship_position = voyage.station_position() + Vector2(1400, 0)

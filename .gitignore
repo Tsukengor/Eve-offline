@@ -3,6 +3,7 @@
 /.aws/
 /.codex/
 /dist/
+/.fleet-training/
 /export_credentials.cfg
 /.env
 /.env.*

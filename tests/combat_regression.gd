@@ -40,11 +40,139 @@ func _test() -> void:
 	_check_ship_effects()
 	_check_boarding_and_hacking()
 	_check_arena_crew_removal()
+	_check_fleet_arena()
+	_check_fleet_environments()
+	_check_evolution()
 	_game._toggle_arena()
 	_check(_game.voyage.weapon.kind == 0, "The rescue scenario retains its kinetic weapon")
 	if _failures == 0:
 		print("Combat regression checks passed.")
 	quit(_failures)
+
+
+func _check_fleet_arena() -> void:
+	var game := GAME.instantiate() as Run
+	game.session = Run.Session.FLEET_ARENA
+	root.add_child(game)
+	var voyage := game.voyage
+	for index in Voyage.TEST_WEAPONS.size():
+		var at := voyage.ship_position + Vector2(-270.0, -180.0 + index * 90.0)
+		_check(voyage.place_fleet_ship(at, 0, index), "Every conventional weapon has a placeable ship")
+		_check(voyage.enemies.back().weapon == Voyage.TEST_WEAPONS[index], "Placement fits the selected weapon")
+	_check(not voyage.place_fleet_ship(voyage.enemies[0].position, 1, 0), "Placement rejects a collision with an existing hull")
+	var field: Node2D = game.space.flight_field
+	var ship_position := voyage.enemies[0].position
+	var original_screen: Vector2 = field.world_to_screen(ship_position)
+	game._pan_fleet_camera(Vector2(160, -80))
+	var shifted_screen: Vector2 = field.world_to_screen(ship_position)
+	_check(shifted_screen.is_equal_approx(original_screen + Vector2(160, -80))
+		and field.screen_to_world(shifted_screen).is_equal_approx(ship_position),
+		"Fleet camera dragging shifts ships and keeps placement aligned to the cursor")
+	voyage.toggle_fleet_battle()
+	_check(not voyage.fleet_running, "The battle requires two sides")
+	_check(voyage.place_fleet_ship(voyage.ship_position + Vector2(40, -95), 1, 2)
+		and voyage.place_fleet_ship(voyage.ship_position + Vector2(70, 120), 2, 4), "Three sides can be placed in one scene")
+	_check(voyage._weapon_targets().size() == 7, "The fleet scene has no player combat target")
+	voyage.toggle_fleet_battle()
+	var fired := false
+	for frame in 420:
+		voyage._physics_process(TICK)
+		fired = fired or not voyage.projectiles.is_empty()
+	_check(fired, "Fleet orders bring ships into combat and fire conventional weapons")
+	voyage.clear_test_enemies()
+	var origin := voyage.ship_position
+	var specialty := Voyage.TEST_WEAPONS.size()
+	for index in Voyage.FLEET_SPECIAL_SHIPS.size():
+		var at := origin + Vector2(-210, -160 + index * 90)
+		_check(voyage.place_fleet_ship(at, 0, specialty + index), "Every specialist hull can be placed")
+	_check(voyage.enemies[0].fleet_role == Voyage.EnemyShip.FleetRole.DRILL
+		and voyage.enemies[1] is Voyage.SwarmShip and voyage.enemies[2] is Voyage.Interceptor,
+		"The fleet uses native drill, swarm and interceptor behaviours")
+	_check(voyage.enemies.back().body.model == Voyage.MERCHANT_MODEL, "The transport uses its own collider")
+	_check(voyage.enemies[5].weapon == Voyage.MISSILE_WEAPON, "The missile pirate uses guided weapons")
+	voyage.place_fleet_ship(origin + Vector2(90, -70), 1, 0)
+	voyage.place_fleet_ship(origin + Vector2(110, 125), 2, 4)
+	voyage.toggle_fleet_battle()
+	var launched := false
+	var boarded := false
+	var charged := false
+	for frame in 720:
+		voyage._physics_process(TICK)
+		launched = launched or voyage.drones.any(func(drone: Voyage.Drone) -> bool: return drone.body.fleet_side == 0)
+		for ship in voyage.enemies:
+			boarded = boarded or (ship.body.fleet_side != 0 and not ship.deck.boarders.is_empty())
+			charged = charged or (ship.fleet_role == Voyage.EnemyShip.FleetRole.DRILL and ship.combat_target != null)
+	_check(launched and boarded and charged, "The coordinated fleet charges, deploys drones and boards enemy hulls")
+	_check(Voyage.FleetTactics.TITLES.size() == 11, "The tactical computer evaluates eleven distinct plans")
+	var tactics = Voyage.FleetTactics
+	var titles := {}
+	var positions := {}
+	for pattern in tactics.Maneuvers.TITLES.size():
+		for plan in tactics.TITLES.size():
+			titles[tactics.title(plan, pattern)] = true
+		var point: Vector2 = tactics.Maneuvers.position(pattern, Vector2.ZERO, Vector2.RIGHT, 1, 4,
+			340.0, 0.8, false, true, 0)
+		positions[point] = true
+	_check(titles.size() == tactics.STRATAGEM_COUNT and positions.size() == tactics.Maneuvers.TITLES.size(),
+		"The 99 combinations have distinct names and each maneuver changes fleet movement")
+	game.queue_free()
+
+
+func _check_evolution() -> void:
+	var tactics = Voyage.FleetTactics
+	var genome: Array = Voyage.FleetComputer.TRAINED.data.weights
+	_check(genome.size() == tactics.GENE_NAMES.size(), "The installed fleet genome has all the required genes")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7139
+	var fleet := {"health": 1.0, "ranged": 0.5, "pressure": 1, "emp": 1, "guns": 2,
+		"drills": 0, "boarders": 0, "carriers": 0, "wounded": 0, "size": 2}
+	var rival := {"health": 1.0, "ranged": 0.0, "blocked": 0.0, "distance": 240.0, "shield": 1.0}
+	var contacts: Array[Dictionary] = [rival]
+	var evolved: Dictionary = tactics.evolve(fleet, contacts, -1, rng)
+	var default := {"plan": tactics.Plan.EMP_BREACH, "spread": 1.0, "depth": 1.0}
+	_check(evolved.plan == tactics.Plan.EMP_BREACH and evolved.score > tactics._fitness(default, fleet, rival, -1),
+		"Evolution selects a supported EMP breach and improves its formation score")
+	fleet.emp = 0
+	_check(tactics.evolve(fleet, contacts, -1, rng).plan != tactics.Plan.EMP_BREACH,
+		"The fleet abandons EMP breach when the required weapon is lost")
+
+
+func _check_fleet_environments() -> void:
+	var game := GAME.instantiate() as Run
+	game.session = Run.Session.FLEET_ARENA
+	root.add_child(game)
+	var voyage := game.voyage
+	game._fleet_policy.item_selected.emit(1)
+	_check(voyage.fleet_computer.uses_trained_genes(0) and not voyage.fleet_computer.uses_trained_genes(1),
+		"The fleet policy selector applies the evolved genome only to the selected side")
+	game._fleet_environment.item_selected.emit(Voyage.Galaxy.Hazard.ASTEROIDS)
+	_check(not voyage.asteroids.is_empty(), "The fleet terrain selector generates the existing asteroid field")
+	var rock := voyage.asteroids.front() as Voyage.Belt.Rock
+	_check(voyage.place_fleet_ship(rock.position, 0, 0), "Placement is available on the selected battlefield")
+	var fighter := voyage.enemies.front() as Voyage.EnemyShip
+	voyage._advance_fleet_environment(0.0)
+	_check(fighter.deck.hull.integrity < Hull.HULL_MAX and rock not in voyage.asteroids,
+		"An asteroid collision damages a fleet ship and removes the rock")
+	voyage.set_fleet_environment(Voyage.Galaxy.Hazard.GRAVITY)
+	fighter.position = voyage.gravity_center() + Vector2(220, 0)
+	fighter.velocity = Vector2.ZERO
+	voyage._advance_fleet_environment(0.25)
+	_check(fighter.velocity.x < 0.0, "Arena gravity pulls fleet ships toward the anomaly")
+	voyage.set_fleet_environment(Voyage.Galaxy.Hazard.ION)
+	fighter.position = voyage.environment_origin() + Vector2(350, 0)
+	var energy := fighter.deck.power.energy
+	voyage._advance_fleet_environment(0.25)
+	_check(fighter.deck.power.energy < energy, "The storm drains energy beyond the quiet zone")
+	voyage.set_fleet_environment(Voyage.FLEET_ION_CLOUDS)
+	fighter.position = voyage.environment_origin() + Vector2(-330, 137)
+	energy = fighter.deck.power.energy
+	voyage._advance_fleet_environment(0.25)
+	_check(fighter.deck.power.energy < energy, "Local clouds drain energy inside their visible radius")
+	voyage.set_fleet_environment(Voyage.Galaxy.Hazard.ACTIVE)
+	var integrity := fighter.deck.hull.integrity
+	voyage._advance_fleet_environment(1.0)
+	_check(fighter.deck.hull.integrity < integrity, "The active star damages ships with radiation")
+	game.queue_free()
 
 
 func _check_arena_crew_removal() -> void:

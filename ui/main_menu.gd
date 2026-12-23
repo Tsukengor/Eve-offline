@@ -78,10 +78,9 @@ func _new_panel(page: String, title: String, width := 385.0) -> void:
 func _show_main() -> void:
 	_new_panel("main", "Eve Offline")
 	_menu_button(_panel, "Кампания", _show_campaign)
-	_menu_button(_panel, "Приключение", _show_adventure)
 	_menu_button(_panel, "Свободный полёт", _show_galaxy)
 	_menu_button(_panel, "Обучение", _start.bind(Run.Session.TRAINING))
-	_menu_button(_panel, "Полигон", _start.bind(Run.Session.ARENA))
+	_menu_button(_panel, "Полигон", _show_arena)
 	_menu_button(_panel, "Настройки", _show_settings)
 	_menu_button(_panel, "Выход", get_tree().quit)
 
@@ -89,6 +88,14 @@ func _show_main() -> void:
 func _show_campaign() -> void:
 	_new_panel("campaign", "Кампания", 480.0)
 	_menu_button(_panel, "Спасение станции «Каскад»", _start.bind(Run.Session.CAMPAIGN))
+	_menu_button(_panel, "Приключение", _show_adventure)
+	_menu_button(_panel, "Назад", _show_main)
+
+
+func _show_arena() -> void:
+	_new_panel("arena", "Полигон", 470.0)
+	_menu_button(_panel, "Одиночный корабль", _start.bind(Run.Session.ARENA))
+	_menu_button(_panel, "Битва флотов", _start.bind(Run.Session.FLEET_ARENA))
 	_menu_button(_panel, "Назад", _show_main)
 
 
@@ -99,7 +106,7 @@ func _show_adventure() -> void:
 	resume.disabled = not saved
 	var begin := _confirm_new_adventure if saved else _start.bind(Run.Session.ADVENTURE)
 	_menu_button(_panel, "Новый рейс", begin)
-	_menu_button(_panel, "Назад", _show_main)
+	_menu_button(_panel, "Назад", _show_campaign)
 
 
 func _confirm_new_adventure() -> void:
@@ -305,6 +312,8 @@ func _input(event: InputEvent) -> void:
 			_show_galaxy()
 		elif _page == "adventure_reset":
 			_show_adventure()
+		elif _page == "adventure":
+			_show_campaign()
 		else:
 			_close_settings()
 

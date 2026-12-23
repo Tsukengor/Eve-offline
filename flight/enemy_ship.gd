@@ -29,10 +29,17 @@ var heading: float:
 var _crew_interval := 0.0
 var shot_requested := false
 var encounter_slot := -1
+enum FleetRole { GUNSHIP, DRILL, CARRIER, BOARDER, TRANSPORT }
+var fleet_role := FleetRole.GUNSHIP
+var fleet_boarding_target: Node
+var layout_override := ""
+var weapon_frames: Texture2D
+var animation_time := 0.0
 var combat_target: Physics.Body
 var retreating := false
 var pirate := false
 var contract_pirate := false
+var station_guard := false
 var conserving_power := false
 var weapons_cooldown := 0.0
 var flash_remaining := 0.0
@@ -48,6 +55,8 @@ func _ready() -> void:
 	deck.auto_crew = true
 	deck.auto_airlock = false
 	_configure_deck()
+	if not layout_override.is_empty():
+		deck.layout_path = layout_override
 	add_child(deck)
 	body.power = deck.power
 	deck.set_physics_process(false)
@@ -68,6 +77,7 @@ func disabled() -> bool:
 func advance(delta: float, target_position: Vector2, target_velocity: Vector2, guard := false, aim: Variant = null) -> void:
 	if disabled():
 		return
+	animation_time += delta
 	shot_requested = false
 	weapons_cooldown = maxf(0.0, weapons_cooldown - delta)
 	flash_remaining = maxf(0.0, flash_remaining - delta)

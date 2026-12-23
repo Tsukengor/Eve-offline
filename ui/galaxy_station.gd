@@ -12,12 +12,17 @@ signal good_traded(kind: int, buying: bool)
 
 const Voyage = preload("res://flight/voyage_state.gd")
 const Galaxy = Voyage.Galaxy
+const DerelictEncounter = preload("res://ui/derelict_encounter.gd")
 const StationShop = preload("res://ui/station_shop.gd")
 const SERVICE_NAMES := ["Заправка", "Ремонт", "Лечение"]
 
 var _voyage: Voyage
 var station_mode := false
 var expedition_site := -1
+var derelict_mode := false
+var _derelict_tab: ScrollContainer
+var _derelict: DerelictEncounter
+var _diagnosis: Button
 var _expedition: VBoxContainer
 var _expedition_text: Label
 var _expedition_choices: Array[Button] = []
@@ -29,7 +34,9 @@ var _expedition_tab: ScrollContainer
 var _journal_jobs: VBoxContainer
 var _journal_sort := 0
 var _journal_kind := -1
-var _journal_status := 0
+var _orders_tab: ScrollContainer
+var _quest_history: CheckButton
+var _orders_history: CheckButton
 var _turn_in: Button
 var _cancel_delivery: Button
 var _heading: Label
@@ -49,7 +56,12 @@ var _station_news: Label
 var _fleet_buttons: Array[Button] = []
 var _trade: VBoxContainer
 var _trade_rows: Array[Dictionary] = []
+var _sample_row: HBoxContainer
+var _sample_description: Label
+var _sample_sale: Button
 var _news: RichTextLabel
+var _diplomacy: RichTextLabel
+var _diplomatic_state := ""
 
 
 func _ready() -> void:
@@ -66,15 +78,20 @@ func _ready() -> void:
 	rows.add_child(_tabs)
 	_build_journal()
 	_build_expedition()
+	_derelict = DerelictEncounter.new()
+	_derelict_tab = _add_scroll_tab("Корабль", _derelict)
 	_build_trade()
 	_build_services()
 	_build_fleet()
 	_contracts = VBoxContainer.new()
-	_contracts_tab = _add_scroll_tab("Задания", _contracts)
+	_contracts_tab = _add_scroll_tab("Доска заказов", _contracts)
 	_news = RichTextLabel.new()
 	_news.name = "Новости"
 	_news.custom_minimum_size.y = 220
 	_tabs.add_child(_news)
+	_diplomacy = RichTextLabel.new()
+	_diplomacy.name = "Дипломатия"
+	_tabs.add_child(_diplomacy)
 	var back := _button("Закрыть", dismissed.emit)
 	rows.add_child(back)
 
@@ -91,25 +108,33 @@ func _add_scroll_tab(title: String, content: VBoxContainer) -> ScrollContainer:
 
 func _build_journal() -> void:
 	_journal = VBoxContainer.new()
-	_journal_tab = _add_scroll_tab("Журнал", _journal)
-	var filters := HBoxContainer.new()
-	_journal.add_child(filters)
-	_journal_filter(filters, ["Сначала принятые", "Сначала ценные", "Ближайшие"], func(index: int) -> void: _journal_sort = index)
-	var types: Array = ["Все типы"]
-	types.append_array(Galaxy.CONTRACT_TITLES)
-	_journal_filter(filters, types, func(index: int) -> void: _journal_kind = index - 1)
-	_journal_filter(filters, ["Все статусы", "Доступные", "В работе", "Завершённые"], func(index: int) -> void: _journal_status = index)
-	_journal_jobs = VBoxContainer.new()
-	_journal.add_child(_journal_jobs)
-	_turn_in = _button("Сдать груз", delivery_turned_in.emit)
-	_journal.add_child(_turn_in)
-	_cancel_delivery = _button("Отказаться от доставки", delivery_cancelled.emit)
-	_journal.add_child(_cancel_delivery)
+	_journal_tab = _add_scroll_tab("Квесты", _journal)
+	_quest_history = CheckButton.new()
+	_quest_history.text = "Показать завершённые"
+	_quest_history.toggled.connect(func(_value: bool) -> void: _present_journal(_voyage.galaxy))
+	_journal.add_child(_quest_history)
 	_research_log = Label.new()
 	_research_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_journal.add_child(_research_log)
-	_consult = _button("Получить консультацию учёного", scientist_consulted.emit)
-	_journal.add_child(_consult)
+
+	var orders := VBoxContainer.new()
+	_orders_tab = _add_scroll_tab("Заказы", orders)
+	var filters := HBoxContainer.new()
+	orders.add_child(filters)
+	_journal_filter(filters, ["По статусу", "Сначала ценные", "Ближайшие"], func(index: int) -> void: _journal_sort = index)
+	var types: Array = ["Все типы"]
+	types.append_array(Galaxy.CONTRACT_TITLES)
+	_journal_filter(filters, types, func(index: int) -> void: _journal_kind = index - 1)
+	_orders_history = CheckButton.new()
+	_orders_history.text = "Показать завершённые"
+	_orders_history.toggled.connect(func(_value: bool) -> void: _present_journal_contracts())
+	orders.add_child(_orders_history)
+	_journal_jobs = VBoxContainer.new()
+	orders.add_child(_journal_jobs)
+	_turn_in = _button("Сдать груз", delivery_turned_in.emit)
+	orders.add_child(_turn_in)
+	_cancel_delivery = _button("Отказаться от доставки", delivery_cancelled.emit)
+	orders.add_child(_cancel_delivery)
 
 
 func _journal_filter(parent: HBoxContainer, labels: Array, selected: Callable) -> void:
@@ -134,6 +159,10 @@ func _build_expedition() -> void:
 func _build_services() -> void:
 	_dock = VBoxContainer.new()
 	_services_tab = _add_scroll_tab("Услуги", _dock)
+	_diagnosis = _button("Передать повреждённое оружие учёным", func() -> void: _voyage.deliver_derelict_weapon())
+	_dock.add_child(_diagnosis)
+	_consult = _button("Получить консультацию учёного", scientist_consulted.emit)
+	_dock.add_child(_consult)
 	_specialty = Label.new()
 	_dock.add_child(_specialty)
 	for index in SERVICE_NAMES.size():
@@ -185,14 +214,27 @@ func _build_trade() -> void:
 		var sell := _button("Продать", good_traded.emit.bind(kind, false))
 		row.add_child(sell)
 		_trade_rows.append({"description": description, "buy": buy, "sell": sell})
+	_sample_row = HBoxContainer.new()
+	_trade.add_child(_sample_row)
+	_sample_description = Label.new()
+	_sample_description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sample_row.add_child(_sample_description)
+	_sample_sale = _button("", func() -> void: _voyage.sell_metal_samples())
+	_sample_row.add_child(_sample_sale)
 
 
-func open(voyage: Voyage, at_station: bool, site := -1) -> void:
+func open(voyage: Voyage, at_station: bool, site := -1, derelict := false) -> void:
 	_expanded_contracts.clear()
 	station_mode = at_station
 	expedition_site = site
+	derelict_mode = derelict
+	_quest_history.set_pressed_no_signal(false)
+	_orders_history.set_pressed_no_signal(false)
 	present(voyage)
-	if expedition_site >= 0:
+	if derelict_mode:
+		_derelict.open(voyage)
+		_tabs.current_tab = _derelict_tab.get_index()
+	elif expedition_site >= 0:
 		_tabs.current_tab = _expedition_tab.get_index()
 	else:
 		_tabs.current_tab = _services_tab.get_index() if station_mode else _journal_tab.get_index()
@@ -211,8 +253,14 @@ func present(voyage: Voyage) -> void:
 	if owner >= 0:
 		standing = " · %s (%+d)" % [Galaxy.STANDING_NAMES[world.standing(owner)], world.reputation.get(owner, 0)]
 	_status.text = "%s%s · %d \uE000" % [world.control_name(sector), standing, world.credits]
-	_tabs.set_tab_hidden(_journal_tab.get_index(), station or expedition_site >= 0)
+	var journal := not station_mode and expedition_site < 0 and not derelict_mode
+	_tabs.set_tab_hidden(_journal_tab.get_index(), not journal)
+	_tabs.set_tab_hidden(_orders_tab.get_index(), not journal)
 	_tabs.set_tab_hidden(_expedition_tab.get_index(), expedition_site < 0)
+	_tabs.set_tab_hidden(_derelict_tab.get_index(), not derelict_mode)
+	_tabs.set_tab_hidden(_diplomacy.get_index(), derelict_mode)
+	if derelict_mode:
+		_heading.text = Galaxy.CloakedDerelict.TITLE
 	if expedition_site >= 0:
 		_present_expedition(world.expeditions)
 	_tabs.set_tab_hidden(_services_tab.get_index(), not station)
@@ -224,9 +272,37 @@ func present(voyage: Voyage) -> void:
 			_fleet_buttons[index].tooltip_text = blocker
 	_present_services(owner, station)
 	_present_market(world, sector, station)
-	_present_journal(world)
+	_diagnosis.visible = station and _voyage.can_deliver_derelict_weapon()
+	_consult.visible = station and _voyage.can_consult_scientist()
+	if journal:
+		_present_journal(world)
+		_present_journal_contracts()
+	if _tabs.current_tab == _diplomacy.get_index():
+		_present_diplomacy(world)
 	if station:
 		_present_contracts()
+
+
+func _present_diplomacy(world: Galaxy) -> void:
+	var politics := world.politics
+	var lines := PackedStringArray(["Отношения держав"])
+	for pair in politics.relations:
+		var score := politics.relations[pair]
+		lines.append("%s / %s · %s (%+d)" % [
+			Galaxy.EMPIRES[pair.x], Galaxy.EMPIRES[pair.y], politics.relation_label(score), score])
+	if not politics.campaigns.is_empty():
+		lines.append("\nВоенные операции")
+		for target in politics.campaigns:
+			var operation := politics.campaigns[target]
+			lines.append("%s → %s · %d кораблей · прибытие в день %d" % [
+				Galaxy.EMPIRES[operation.actor], world.systems[target].name, operation.ships, operation.arrival])
+	if not politics.news.is_empty():
+		lines.append("\nХроника")
+		lines.append_array(politics.news)
+	var updated := "\n".join(lines)
+	if updated != _diplomatic_state:
+		_diplomatic_state = updated
+		_diplomacy.text = updated
 
 
 func _present_expedition(story: Galaxy.Expeditions) -> void:
@@ -255,23 +331,30 @@ func _present_expedition(story: Galaxy.Expeditions) -> void:
 func _present_journal(world: Galaxy) -> void:
 	var story := world.expeditions
 	var entries := PackedStringArray()
-	for site in story.discovered:
-		var system := _voyage.system_data(story.sites[site])
-		entries.append("%s · %s · %s" % [story.title(site), system.name,
-			"изучено" if story.results.has(site) else "ожидает обследования"])
+	var derelict := world.derelict
+	if derelict.stage != Galaxy.CloakedDerelict.Stage.UNKNOWN and (not derelict.finished() or _quest_history.button_pressed):
+		entries.append("%s · %s\n%s" % [Galaxy.CloakedDerelict.TITLE, _voyage.system_data(derelict.system).name, derelict.summary()])
+		if derelict.stage == Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON:
+			var labs := PackedStringArray()
+			for system in story.labs:
+				if not world.station_destroyed(system):
+					labs.append(_voyage.system_data(system).station)
+			if not labs.is_empty():
+				entries.append("Станции с учёными: %s." % ", ".join(labs))
 	if story.results.has(Galaxy.Expeditions.Site.DEVICE) and not story.restored:
 		for system in story.labs:
-			entries.append("Учёный · %s · %s" % [_voyage.system_data(system).station,
-				"консультация получена" if system in story.consultants else "доступен на станции"])
-	for finding: String in story.research.values():
-		entries.append("Исследование · %s" % finding)
-	_research_log.text = "
-".join(entries)
-	_consult.visible = _voyage.can_consult_scientist()
+			if system not in story.consultants:
+				entries.append("Нужна консультация учёного · %s" % _voyage.system_data(system).station)
+	if _quest_history.button_pressed:
+		for site in story.results:
+			var system := _voyage.system_data(story.sites[site])
+			entries.append("%s · %s · изучено" % [story.title(site), system.name])
+		for finding: String in story.research.values():
+			entries.append("Исследование · %s" % finding)
+	_research_log.text = "\n\n".join(entries) if not entries.is_empty() else "Нет квестов."
 	_turn_in.visible = _voyage.can_turn_in_delivery()
 	_cancel_delivery.visible = not world.delivery.is_empty() and not _turn_in.visible
 	_cancel_delivery.disabled = not _voyage.galaxy_save_blocker().is_empty()
-	_present_journal_contracts()
 
 
 func _present_journal_contracts() -> void:
@@ -290,12 +373,12 @@ func _present_journal_contracts() -> void:
 			return a.reward > b.reward
 		if _journal_sort == 2 and reachable[a.target] != reachable[b.target]:
 			return reachable[a.target] < reachable[b.target]
-		return _journal_rank(a) < _journal_rank(b))
+		return not a.has("finished_day") and b.has("finished_day"))
 	for job in jobs:
-		var state := _contract_status(job)
+		var finished := job.has("finished_day")
 		if _journal_kind >= 0 and job.kind != _journal_kind:
 			continue
-		if _journal_status != 0 and state != _journal_status:
+		if finished and not _orders_history.button_pressed:
 			continue
 		var issue := _voyage.system_data(job.source)
 		var destination := _voyage.system_data(job.target)
@@ -308,26 +391,13 @@ func _present_journal_contracts() -> void:
 			if _voyage.galaxy.station_destroyed(job.target):
 				item.text += " уничтожена"
 		_journal_jobs.add_child(item)
-		if state == 2 and job.get("ready", false) and job.source == _voyage.current_system and _voyage.station_access():
-			_journal_jobs.add_child(_button("Сдать задание", _voyage.interact_with_contract.bind(job.kind)))
+		if not finished and job.get("ready", false) and job.source == _voyage.current_system and _voyage.station_access():
+			_journal_jobs.add_child(_button("Сдать заказ", _voyage.interact_with_contract.bind(job.kind)))
 		_journal_jobs.add_child(HSeparator.new())
 	if _journal_jobs.get_child_count() == 0:
 		var empty := Label.new()
-		empty.text = "Заданий с такими фильтрами нет."
+		empty.text = "Нет заказов."
 		_journal_jobs.add_child(empty)
-
-
-func _contract_status(job: Dictionary) -> int:
-	if job.has("finished_day"):
-		return 3
-	if job.result == "Доступно":
-		return 1
-	return 4 if job.result == "Ожидает" else 2
-
-
-func _journal_rank(job: Dictionary) -> int:
-	const ORDER := [4, 2, 0, 1, 3]
-	return ORDER[_contract_status(job)]
 
 
 func _present_services(owner: int, station: bool) -> void:
@@ -356,7 +426,7 @@ func _present_contracts() -> void:
 		child.queue_free()
 	var jobs := _voyage.station_contracts()
 	if jobs.is_empty():
-		_section_heading(_contracts, "На станции сейчас нет доступных заданий.")
+		_section_heading(_contracts, "На станции сейчас нет доступных заказов.")
 	for job in jobs:
 		var kind: int = job.kind
 		var target := _voyage.system_data(job.target)
@@ -372,9 +442,9 @@ func _present_contracts() -> void:
 		detail.toggle_mode = true
 		detail.button_pressed = _expanded_contracts.get(kind, false)
 		row.add_child(detail)
-		var action := "Взять задание"
+		var action := "Взять заказ"
 		if job.ready:
-			action = "Сдать груз" if kind == Galaxy.Contract.DELIVERY else "Сдать задание"
+			action = "Сдать груз" if kind == Galaxy.Contract.DELIVERY else "Сдать заказ"
 		row.add_child(_button(action, _voyage.interact_with_contract.bind(kind)))
 		var description := Label.new()
 		description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -404,6 +474,9 @@ func _section_heading(parent: VBoxContainer, title: String) -> void:
 func _present_market(world: Galaxy, sector: int, station: bool) -> void:
 	var market := world.economy
 	_tabs.set_tab_hidden(_market_tab.get_index(), not station)
+	_sample_row.visible = station and market.metal_samples > 0
+	_sample_description.text = "Образцы редких металлов · %d" % market.metal_samples
+	_sample_sale.text = "Продать за %d \uE000" % (market.metal_samples * Galaxy.Economy.METAL_SAMPLE_PRICE)
 	_tabs.set_tab_hidden(_news.get_index(), station or expedition_site >= 0 or not _voyage.station_access() and not _voyage.computer.enabled("news"))
 	if station:
 		_crew_shop.present(_voyage)

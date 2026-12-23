@@ -177,9 +177,13 @@ func _test_menu_and_training() -> void:
 	var menu = load(ProjectSettings.get_setting("application/run/main_scene")).instantiate()
 	root.add_child(menu)
 	current_scene = menu
-	_check(menu._panel.get_child_count() == 8, "The entry scene offers seven menu actions")
+	_check(menu._panel.get_child_count() == 7, "The entry scene offers six menu actions")
 	menu._show_campaign()
-	_check(menu._panel.get_child(1).text.contains("Каскад"), "The campaign lists the existing rescue mission")
+	_check(menu._panel.get_child(1).text.contains("Каскад") and menu._panel.get_child(2).text == "Приключение",
+		"The campaign lists the rescue and adventure as separate missions")
+	menu._show_arena()
+	_check(menu._panel.get_child(1).text == "Одиночный корабль" and menu._panel.get_child(2).text == "Битва флотов",
+		"The arena menu offers both test modes")
 	menu._show_settings()
 	_check(menu._binding_buttons.has("flight_fire"), "The settings page exposes the fire binding")
 	menu._start(Run.Session.TRAINING)

@@ -21,7 +21,7 @@ const SHOT_SOUNDS := {
 }
 
 enum Mode { FLIGHT, DECK, MAP }
-enum Session { CAMPAIGN, TRAINING, ARENA, ADVENTURE, GALAXY }
+enum Session { CAMPAIGN, TRAINING, ARENA, ADVENTURE, GALAXY, FLEET_ARENA }
 
 @onready var voyage: Voyage = $Voyage
 @onready var space: SpaceDisplay = $Space
@@ -83,6 +83,14 @@ var _spawn_swarm: Button
 var _spawn_interceptor: Button
 var _scan_button: Button
 var _scan_next: Button
+var _fleet_panel: VBoxContainer
+var _fleet_side: OptionButton
+var _fleet_weapon: OptionButton
+var _fleet_environment: OptionButton
+var _fleet_policy: OptionButton
+var _fleet_start: Button
+var _fleet_camera_dragging := false
+var _fleet_status: Label
 var _test_panel: Control
 var _weapon_select: OptionButton
 var _test_mass_value: Label
@@ -148,7 +156,10 @@ func _ready() -> void:
 	deck.simulation.damage_alert.connect(_show_alert)
 	deck.simulation.security_alert.connect(_show_security_alert)
 	_build_security_controls()
-	voyage.in_arena = session == Session.ARENA
+	voyage.in_arena = session in [Session.ARENA, Session.FLEET_ARENA]
+	voyage.fleet_arena = session == Session.FLEET_ARENA
+	if voyage.fleet_arena:
+		_build_fleet_panel()
 	voyage.in_training = session == Session.TRAINING
 	deck.simulation.auto_crew = not voyage.in_training
 	for kind in SHOT_SOUNDS:
@@ -185,6 +196,8 @@ func _ready() -> void:
 
 
 func _navigate(destination: Mode) -> void:
+	if voyage.fleet_arena:
+		return
 	if not voyage.battle_result.is_empty() or (destination == Mode.MAP and (voyage.in_arena or voyage.in_training)):
 		return
 	_close_modes()
@@ -276,7 +289,7 @@ func _refresh() -> void:
 		_map_search_results.hide()
 	space.survey_input = show_search
 	space.refresh()
-	_ship_hud.visible = mode in [Mode.FLIGHT, Mode.DECK] and (not voyage.in_arena or mode == Mode.FLIGHT)
+	_ship_hud.visible = not voyage.fleet_arena and mode in [Mode.FLIGHT, Mode.DECK] and (not voyage.in_arena or mode == Mode.FLIGHT)
 	_ship_hud.show_speed = mode == Mode.FLIGHT
 	_ship_hud.queue_redraw()
 	if _merchant_panel.visible:
@@ -329,7 +342,15 @@ func _refresh() -> void:
 	_scan_window.visible = _scan_button.visible and voyage.scan_enemy
 	_scan_window.queue_redraw()
 	_scan_next.visible = _scan_window.visible and voyage.enemies.size() > 1
-	_test_panel.visible = mode == Mode.FLIGHT and voyage.in_arena and not lost
+	_test_panel.visible = mode == Mode.FLIGHT and voyage.in_arena and not voyage.fleet_arena and not lost
+	if voyage.fleet_arena:
+		_refresh_fleet_panel()
+		for nav_button in _nav.values():
+			nav_button.hide()
+		_computer_button.hide()
+		_scan_button.hide()
+		_scan_next.hide()
+		_scan_window.hide()
 	_weapon_select.visible = _test_panel.visible
 	_weapon_select.select(voyage.test_weapon)
 	_spawn_drill.disabled = voyage.enemies.size() >= Voyage.MAX_TEST_ENEMIES
@@ -357,6 +378,10 @@ func _refresh() -> void:
 			return
 		if voyage.merchant_contact():
 			_set_shortcut(_action, "Связаться с торговцем", "dock_ship")
+			_action.disabled = get_tree().paused
+			return
+		if voyage.derelict_contact():
+			_set_shortcut(_action, "Связаться с кораблём", "dock_ship")
 			_action.disabled = get_tree().paused
 			return
 		if voyage.expedition_contact() >= 0:
@@ -396,7 +421,7 @@ func _interact() -> void:
 	if _merchant_panel.visible:
 		_close_merchant()
 		return
-	if _galaxy_station.visible and _galaxy_station.expedition_site >= 0:
+	if _galaxy_station.visible and (_galaxy_station.expedition_site >= 0 or _galaxy_station.derelict_mode):
 		_close_journal()
 		return
 	if _adventure_panel.visible or _galaxy_station.visible or _market.visible or _mission_journal.visible or _computer_panel.visible or _pause_overlay.visible:
@@ -410,6 +435,9 @@ func _interact() -> void:
 	elif mode == Mode.FLIGHT and not get_tree().paused:
 		if voyage.merchant_contact():
 			_open_merchant()
+			return
+		if voyage.derelict_contact():
+			_open_galaxy_panel(false, -1, true)
 			return
 		var site := voyage.expedition_contact()
 		if site >= 0:
@@ -893,16 +921,16 @@ func _open_station() -> void:
 	_open_galaxy_panel(true)
 
 
-func _open_galaxy_panel(at_station: bool, site := -1) -> void:
+func _open_galaxy_panel(at_station: bool, site := -1, derelict := false) -> void:
 	_adventure_was_paused = get_tree().paused
 	get_tree().paused = true
 	voyage.stop_laser()
-	_galaxy_station.open(voyage, at_station, site)
+	_galaxy_station.open(voyage, at_station, site, derelict)
 	_refresh()
 
 
 func _open_journal() -> void:
-	if _galaxy_station.visible and not _galaxy_station.station_mode and _galaxy_station.expedition_site < 0 \
+	if _galaxy_station.visible and not _galaxy_station.station_mode and _galaxy_station.expedition_site < 0 and not _galaxy_station.derelict_mode \
 			or _adventure_panel.visible or _mission_journal.visible:
 		_close_journal()
 		return
@@ -934,6 +962,7 @@ func _close_journal() -> void:
 		return
 	_adventure_panel.hide()
 	_mission_journal.hide()
+	voyage.recall_away_team()
 	_galaxy_station.hide()
 	_market.hide()
 	_market_parent = false
@@ -981,6 +1010,85 @@ func _cycle_scan() -> void:
 	if not voyage.enemies.is_empty():
 		voyage.scan_index = (voyage.scan_index + 1) % voyage.enemies.size()
 		_refresh()
+
+
+func _build_fleet_panel() -> void:
+	_fleet_panel = VBoxContainer.new()
+	_fleet_panel.position = Vector2(825, 84)
+	_fleet_panel.custom_minimum_size.x = 265
+	_fleet_panel.add_theme_constant_override("separation", 6)
+	add_child(_fleet_panel)
+	var label := Label.new()
+	label.text = "ЛКМ — поставить корабль\nКамера — перетаскивание СКМ или тачпад"
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fleet_panel.add_child(label)
+	_fleet_side = _choices(Vector2.ZERO, 265.0)
+	for index in Voyage.FLEET_COLORS.size():
+		_fleet_side.add_item("Сторона %d" % (index + 1))
+	_fleet_side.reparent(_fleet_panel, false)
+	_fleet_weapon = _choices(Vector2.ZERO, 265.0)
+	for profile in Voyage.TEST_WEAPONS:
+		_fleet_weapon.add_item(profile.title)
+	_fleet_weapon.add_separator("Специализированные корабли")
+	for index in Voyage.FLEET_SPECIAL_SHIPS.size():
+		_fleet_weapon.add_item(Voyage.FLEET_SPECIAL_SHIPS[index], Voyage.TEST_WEAPONS.size() + index)
+	_fleet_weapon.reparent(_fleet_panel, false)
+	_fleet_environment = _choices(Vector2.ZERO, 265.0)
+	_fleet_environment.tooltip_text = "Условия поля боя"
+	for environment in Voyage.FLEET_ENVIRONMENTS:
+		_fleet_environment.add_item(environment)
+	_fleet_environment.item_selected.connect(voyage.set_fleet_environment)
+	_fleet_environment.reparent(_fleet_panel, false)
+	_fleet_policy = _choices(Vector2.ZERO, 265.0)
+	_fleet_policy.tooltip_text = "Версия ИИ выбранной стороны"
+	_fleet_policy.add_item("ИИ: исходные веса")
+	_fleet_policy.add_item("ИИ: генетический отбор")
+	_fleet_policy.add_item("ИИ: расширенные стратагемы")
+	_fleet_policy.item_selected.connect(func(index: int) -> void:
+		if index == 2:
+			voyage.fleet_computer.select_expanded_genes(_fleet_side.get_selected_id())
+		else:
+			voyage.fleet_computer.select_genes(_fleet_side.get_selected_id(), index == 1))
+	_fleet_policy.reparent(_fleet_panel, false)
+	_fleet_side.item_selected.connect(func(_index: int) -> void: _refresh_fleet_panel())
+	_fleet_start = _button("Начать бой", Vector2.ZERO, Vector2.ZERO, voyage.toggle_fleet_battle)
+	_fleet_start.reparent(_fleet_panel, false)
+	var clear := _button("Очистить поле", Vector2.ZERO, Vector2.ZERO, voyage.clear_test_enemies)
+	clear.reparent(_fleet_panel, false)
+	var recenter := _button("К центру поля", Vector2.ZERO, Vector2.ZERO, func() -> void:
+		space.flight_field.fleet_camera_offset = Vector2.ZERO
+		space.flight_field.queue_redraw())
+	recenter.reparent(_fleet_panel, false)
+	_fleet_status = Label.new()
+	_fleet_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fleet_panel.add_child(_fleet_status)
+
+
+func _refresh_fleet_panel() -> void:
+	if not is_instance_valid(_fleet_panel):
+		return
+	_fleet_start.text = "Остановить бой" if voyage.fleet_running else "Начать бой"
+	var sides := {}
+	for ship in voyage.enemies:
+		if not ship.disabled():
+			sides[ship.body.fleet_side] = true
+	_fleet_start.disabled = not voyage.fleet_running and sides.size() < 2
+	_fleet_side.disabled = voyage.fleet_running
+	_fleet_weapon.disabled = voyage.fleet_running
+	_fleet_environment.disabled = voyage.fleet_running
+	_fleet_policy.disabled = voyage.fleet_running
+	_fleet_policy.select(voyage.fleet_computer.policy_index(_fleet_side.get_selected_id()))
+	var summary := PackedStringArray()
+	for side in Voyage.FLEET_COLORS.size():
+		var count := voyage.enemies.filter(func(ship: Voyage.EnemyShip) -> bool:
+			return ship.body.fleet_side == side and not ship.disabled()).size()
+		if count > 0:
+			var order: Dictionary = voyage.fleet_computer.orders.get(side, {})
+			var plan := Voyage.FleetTactics.title(order.plan, order.pattern) if not order.is_empty() else "Расстановка"
+			var target: Variant = order.get("target")
+			var goal := " → %s" % target.call_sign if is_instance_valid(target) else ""
+			summary.append("%d · %d кораблей · %s%s" % [side + 1, count, plan, goal])
+	_fleet_status.text = "\n".join(summary)
 
 
 func _build_test_panel() -> void:
@@ -1263,6 +1371,8 @@ func _check_low_health() -> void:
 
 
 func _check_threats() -> void:
+	if voyage.fleet_arena:
+		return
 	if _threat_system != voyage.current_system:
 		_threat_system = voyage.current_system
 		_threat_announced = false
@@ -1358,6 +1468,18 @@ func _reset() -> void:
 func _input(event: InputEvent) -> void:
 	if is_instance_valid(_settings_overlay) and _settings_overlay.is_binding_key():
 		return
+	if voyage.fleet_arena and _fleet_camera_dragging:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_MIDDLE and not event.pressed:
+			_fleet_camera_dragging = false
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseMotion:
+			if not (event.button_mask & MOUSE_BUTTON_MASK_MIDDLE) or not _fleet_camera_available():
+				_fleet_camera_dragging = false
+			else:
+				_pan_fleet_camera(event.relative)
+				get_viewport().set_input_as_handled()
+				return
 	var is_key: bool = event is InputEventKey and event.pressed and not event.echo
 	if is_key and _map_search.visible and (_map_search.has_focus() or _map_search_results.visible):
 		if event.physical_keycode == KEY_ESCAPE:
@@ -1420,8 +1542,40 @@ func _over_interface() -> bool:
 	return false
 
 
+func _fleet_camera_available() -> bool:
+	return not _pause_overlay.visible and not is_instance_valid(_settings_overlay)
+
+
+func _pan_fleet_camera(delta: Vector2) -> void:
+	var field := space.flight_field
+	var local_delta: Vector2 = field.frame.get_global_transform_with_canvas().affine_inverse().basis_xform(delta)
+	field.fleet_camera_offset -= local_delta / voyage.computer.zoom()
+	field.queue_redraw()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	var pressed: bool = (event is InputEventKey and event.pressed and not event.echo) or (event is InputEventMouseButton and event.pressed)
+	if voyage.fleet_arena:
+		if event is InputEventPanGesture and _fleet_camera_available() and not _over_interface():
+			var frame: Control = space.flight_field.frame
+			var point: Vector2 = frame.get_global_transform_with_canvas().affine_inverse() * event.position
+			if Rect2(Vector2.ZERO, frame.size).has_point(point):
+				_pan_fleet_camera(-event.delta * 30.0)
+				get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseButton and event.pressed and _fleet_camera_available() and not _over_interface():
+			var field := space.flight_field
+			var local_point: Vector2 = field.frame.get_global_transform_with_canvas().affine_inverse() * event.position
+			if event.button_index == MOUSE_BUTTON_MIDDLE and Rect2(Vector2.ZERO, field.frame.size).has_point(local_point):
+				_fleet_camera_dragging = true
+				get_viewport().set_input_as_handled()
+			elif event.button_index == MOUSE_BUTTON_LEFT and not get_tree().paused \
+					and Rect2(Vector2.ZERO, Vector2(_fleet_panel.position.x - field.frame.position.x, field.frame.size.y)).has_point(local_point):
+				voyage.place_fleet_ship(field.screen_to_world(local_point), _fleet_side.selected, _fleet_weapon.get_selected_id())
+				get_viewport().set_input_as_handled()
+		elif pressed and event.is_action_pressed("tactical_pause", false, true):
+			_toggle_pause()
+		return
 	if not pressed or not voyage.battle_result.is_empty():
 		return
 	if event.is_action_pressed("toggle_deck", false, true):

@@ -1,8 +1,10 @@
 extends RefCounted
 
 const Traffic = preload("res://flight/galaxy_traffic.gd")
+const CloakedDerelict = preload("res://flight/cloaked_derelict.gd")
 const Expeditions = preload("res://flight/expeditions.gd")
 const Economy = preload("res://flight/galaxy_economy.gd")
+const Politics = preload("res://flight/galaxy_politics.gd")
 
 const FORM_NAMES := ["Спираль", "Млечный Путь", "Круговой кластер"]
 const DEFAULT_SYSTEMS := 320
@@ -49,7 +51,8 @@ var systems: Array[Dictionary] = []
 var visited: Dictionary[int, bool] = {}
 var elapsed := 0.0
 var map_extent := Vector2.ONE
-var territories: Dictionary[int, PackedVector2Array] = {}
+var territorial_seats: Dictionary[int, Vector2] = {}
+var territory_cells: Array[PackedVector2Array] = []
 var crew_hires: Dictionary[int, Array] = {}
 var refits := {"thrusters": 0, "reactor": 0, "shield": 0}
 var weapon_stock: Array[int] = [0]
@@ -70,7 +73,9 @@ var contract_history: Dictionary[Vector2i, Dictionary] = {}
 var day := 1
 var economy := Economy.new()
 var expeditions := Expeditions.new()
+var derelict := CloakedDerelict.new()
 var traffic := Traffic.new()
+var politics := Politics.new()
 var _links: Array[PackedInt32Array] = []
 
 
@@ -131,7 +136,7 @@ func generate(seed_value: String, count: int, empires: int, form: int, party_tit
 			elif distance < second:
 				second = distance
 		var balance := (second - first) + point.length_squared() * 0.05
-		if balance < border:
+		if first > 0.0 and balance < border:
 			border = balance
 			home = index
 		var position := Vector2(560, 230) + Vector2(rng.randf_range(-100, 100), rng.randf_range(-100, 100))
@@ -141,7 +146,7 @@ func generate(seed_value: String, count: int, empires: int, form: int, party_tit
 			"station": "Причал %s-%03d" % [code, index + 1] if has_station else "",
 			"map": point * scale, "position": position, "arrival": position + Vector2(-430, 88),
 			"owner": owner if first == 0.0 or rng.randf() > 0.12 else -1, "star": rng.randi_range(0, 2),
-			"tier": 2 if first == 0.0 else (0 if index % 4 == 0 else 1),
+			"capital": first == 0.0, "tier": 2 if first == 0.0 else (0 if index % 4 == 0 else 1),
 			"hazard": Hazard.QUIET if first == 0.0 or index % 3 != 0 else 1 + index % 4})
 	var start := systems[home]
 	start.name = "Перекрёсток"
@@ -154,9 +159,13 @@ func generate(seed_value: String, count: int, empires: int, form: int, party_tit
 	_rebuild_links()
 	visited[0] = true
 	_ensure_starting_trade_port()
+	_designate_forts()
+	politics.initialize(self)
 	economy.generate(systems)
 	economy.open_starting_route(systems, itinerary)
 	expeditions.generate(systems, seed_text)
+	derelict = CloakedDerelict.new()
+	derelict.place(systems, expeditions.sites, seed_text)
 	traffic.visits.clear()
 
 
@@ -176,6 +185,29 @@ func _ensure_starting_trade_port() -> void:
 			nearest = index
 	if nearest >= 0 and systems[nearest].station.is_empty():
 		systems[nearest].station = "Причал %03d" % (nearest + 1)
+
+
+func _designate_forts() -> void:
+	var frontier := {}
+	for sector in range(1, systems.size()):
+		var star := systems[sector]
+		if star.owner < 0 or star.station.is_empty() or star.capital:
+			continue
+		var point: Vector2 = star.map
+		var nearest := INF
+		for other in _links[sector]:
+			var rival := systems[other]
+			if rival.owner >= 0 and rival.owner != star.owner:
+				nearest = minf(nearest, point.distance_squared_to(rival.map))
+		if nearest < INF:
+			if not frontier.has(star.owner):
+				frontier[star.owner] = []
+			frontier[star.owner].append(Vector2(nearest, sector))
+	for candidates: Array in frontier.values():
+		candidates.sort_custom(func(a: Vector2, b: Vector2) -> bool:
+			return a.x < b.x or (a.x == b.x and a.y < b.y))
+		for index in mini(2, candidates.size()):
+			systems[int(candidates[index].y)].tier = 2
 
 
 func _sample_point(rng: RandomNumberGenerator) -> Vector2:
@@ -217,7 +249,8 @@ func _rebuild_links() -> void:
 	for star in systems:
 		var point: Vector2 = star.map
 		map_extent = map_extent.max(point.abs())
-	_rebuild_territories()
+	_rebuild_territorial_seats()
+	_rebuild_territory_cells()
 	_links.clear()
 	for source in systems.size():
 		var nearby := PackedInt32Array()
@@ -227,23 +260,26 @@ func _rebuild_links() -> void:
 		_links.append(nearby)
 
 
-func _rebuild_territories() -> void:
-	territories.clear()
-	var capitals: Dictionary[int, Vector2] = {}
+func _rebuild_territorial_seats() -> void:
+	territorial_seats.clear()
 	for star in systems:
 		var owner: int = star.owner
-		if owner >= 0 and (not capitals.has(owner) or star.get("tier", 0) == 2):
-			capitals[owner] = star.map
-	var outline := PackedVector2Array()
-	for step in 64:
-		outline.append(Vector2.from_angle(float(step) * TAU / 64) * (map_extent * 1.14 + Vector2.ONE))
-	for owner in capitals:
-		var polygon := outline
-		for rival in capitals:
-			if rival != owner:
-				polygon = _clip_territory(polygon, (capitals[owner] + capitals[rival]) * 0.5,
-					(capitals[rival] - capitals[owner]).normalized())
-		territories[owner] = polygon
+		if owner >= 0 and (not territorial_seats.has(owner) or star.get("capital", false)):
+			territorial_seats[owner] = star.map
+
+
+func _rebuild_territory_cells() -> void:
+	territory_cells.clear()
+	var extent := map_extent * 1.14 + Vector2.ONE
+	var outline := PackedVector2Array([-extent, Vector2(extent.x, -extent.y), extent, Vector2(-extent.x, extent.y)])
+	for star in systems:
+		var point: Vector2 = star.map
+		var cell := outline
+		for other in systems:
+			var delta: Vector2 = other.map - point
+			if not delta.is_zero_approx():
+				cell = _clip_territory(cell, point + delta * 0.5, delta)
+		territory_cells.append(cell)
 
 
 func _clip_territory(polygon: PackedVector2Array, middle: Vector2, normal: Vector2) -> PackedVector2Array:
@@ -342,7 +378,43 @@ func unit_price(owner: int, service: int) -> int:
 
 func advance_day(local_system := -1) -> void:
 	day += 1
+	politics.advance(self)
 	credits += economy.advance(day, seed_text, systems, itinerary, local_system)
+
+
+func change_control(sector: int, owner: int, reason: String, refresh := false) -> void:
+	var former: int = systems[sector].owner
+	if former == owner:
+		return
+	var before := control_name(sector)
+	systems[sector].owner = owner
+	politics.pressure.erase(sector)
+	politics.losses.erase(sector)
+	politics.campaigns.erase(sector)
+	if not station_destroyed(sector):
+		# A station's damage carries over. Its former owner's combat alert does not.
+		var state: Dictionary = defenses.get(sector, {})
+		if not state.is_empty():
+			state.aggressed = false
+			state.surrendered = false
+			state.damage_received = 0.0
+	politics.report(day, "%s · %s · %s → %s" % [reason, systems[sector].name, before, control_name(sector)])
+	_rebuild_territorial_seats()
+	if refresh:
+		politics.refresh(self)
+
+
+func contract_diplomacy(job: Dictionary, kind: int) -> void:
+	var sponsor: int = job.owner
+	var recipient: int = job.get("target_owner", systems[job.target].owner)
+	if sponsor < 0 or recipient < 0 or sponsor == recipient:
+		return
+	var change: int = [8, 10, 6, 4][kind]
+	if kind == Contract.SURVEY and politics.relation(sponsor, recipient) < 0:
+		change = -6
+	politics.change_relation(sponsor, recipient, change)
+	politics.report(day, "Выполнено задание «%s» · %s и %s · отношения %+d" % [
+		CONTRACT_TITLES[kind], EMPIRES[sponsor], EMPIRES[recipient], politics.relation(sponsor, recipient)])
 
 
 func local_law(owner: int) -> String:
@@ -360,7 +432,7 @@ func delivery_offer(source: int) -> Dictionary:
 	if candidates.is_empty():
 		return {}
 	var target := candidates[posmod(hash([seed_text, source]), candidates.size())]
-	return {"source": source, "target": target, "reward": 35 + 12 * cost(source, target), "owner": systems[source].owner}
+	return {"source": source, "target": target, "reward": 35 + 12 * cost(source, target), "owner": systems[source].owner, "target_owner": systems[target].owner}
 
 
 func contract_offer(source: int, kind: int) -> Dictionary:
@@ -392,7 +464,7 @@ func contract_offer(source: int, kind: int) -> Dictionary:
 	var distance: Vector2 = systems[target].map - systems[source].map
 	var reward: int = [0, 150, 210, 105][kind] + 8 * ceili(distance.length() / FUEL_DISTANCE)
 	return {"source": source, "target": target, "owner": systems[source].owner,
-		"reward": reward, "remaining": 2, "ready": false}
+		"reward": reward, "remaining": 2, "ready": false, "target_owner": systems[target].owner}
 
 
 func _contract_closed(source: int, kind: int) -> bool:
@@ -405,6 +477,8 @@ func close_contract(kind: int, job: Dictionary, result: String) -> void:
 	record.result = result
 	record.finished_day = day
 	contract_history[Vector2i(record.source, kind)] = record
+	if result == "Сдано":
+		contract_diplomacy(job, kind)
 
 
 func station_destroyed(index: int) -> bool:
@@ -487,7 +561,7 @@ func write_slot(ship: Dictionary, automatic: bool) -> Error:
 		"shape": shape, "empires": empire_count, "systems": systems, "visited": visited, "elapsed": elapsed,
 		"updated": stamp, "automatic": automatic, "beacon_calls": beacon_calls,
 		"credits": credits, "reputation": reputation, "surveys": surveys, "delivery": delivery, "contracts": contracts, "contract_history": contract_history, "defenses": defenses,
-		"crew_hires": crew_hires, "refits": refits, "weapon_stock": weapon_stock, "fitted_weapon": fitted_weapon, "fitted_relic": fitted_relic, "fleet": fleet, "day": day, "economy": economy.checkpoint(), "expeditions": expeditions.checkpoint(), "traffic": traffic.checkpoint(), "system_name": systems[ship.system].name, "ship": ship})
+		"crew_hires": crew_hires, "refits": refits, "weapon_stock": weapon_stock, "fitted_weapon": fitted_weapon, "fitted_relic": fitted_relic, "fleet": fleet, "day": day, "economy": economy.checkpoint(), "expeditions": expeditions.checkpoint(), "derelict": derelict.checkpoint(), "traffic": traffic.checkpoint(), "politics": politics.checkpoint(), "system_name": systems[ship.system].name, "ship": ship})
 	error = file.get_error()
 	file.close()
 	if error != OK:
@@ -502,6 +576,9 @@ func restore_world(data: Dictionary) -> void:
 	shape = data.shape
 	empire_count = data.empires
 	systems.assign(data.systems)
+	if not data.has("politics"):
+		for star in systems:
+			star["capital"] = star.get("tier", 0) == 2
 	visited.assign(data.visited)
 	elapsed = data.elapsed
 	beacon_calls = data.get("beacon_calls", 0)
@@ -528,7 +605,15 @@ func restore_world(data: Dictionary) -> void:
 		expeditions.restore(data.expeditions, systems, seed_text)
 	else:
 		expeditions.generate(systems, seed_text)
+	derelict = CloakedDerelict.new()
+	if data.has("derelict"):
+		derelict.restore(data.derelict)
+	else:
+		derelict.place(systems, expeditions.sites, seed_text)
 	_rebuild_links()
+	if not data.has("politics"):
+		_designate_forts()
+	politics.initialize(self, data.get("politics", {}))
 	economy.restore_routes(itinerary, day)
 
 

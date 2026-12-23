@@ -9,6 +9,7 @@ class Body:
 	# Full power cost per active nozzle in each group (energy per second).
 	const NOZZLE_COST := [9.0, 4.0, 4.0, 10.0]
 
+	var fleet_side := -1
 	var power: ShipPower
 	var shield: Shield
 	var model: Model

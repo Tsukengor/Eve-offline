@@ -44,6 +44,24 @@ const TEST_WEAPONS := [
 	MISSILE_WEAPON, preload("res://flight/emp_weapon.tres"),
 	preload("res://flight/rail_weapon.tres"),
 ]
+const FleetComputer = preload("res://flight/fleet_computer.gd")
+const FLEET_ION_CLOUDS := 5
+const FLEET_ENVIRONMENTS := Galaxy.HAZARDS + ["Локальные ионные облака"]
+const FLEET_SPECIAL_SHIPS := ["Бур", "Роевик", "Перехватчик", "Пиратский истребитель",
+	"Спасательный корабль", "Пиратский ракетчик", "Торговый транспорт"]
+const FLEET_HULLS := {
+	3: [preload("res://assets/flight/pirate_fighter.png"), preload("res://flight/models/fighter.tres"), preload("res://assets/flight/fighter_wreck.png")],
+	4: [preload("res://assets/flight/rescue_ship.png"), RESCUE_MODEL, preload("res://assets/flight/rescue_wreck.png")],
+	6: [MERCHANT_SPRITE, MERCHANT_MODEL, MERCHANT_WRECK],
+}
+const FleetTactics = preload("res://flight/fleet_tactics.gd")
+const FLEET_COLORS := [Color("#8be9d1"), Color("#f8ab75"), Color("#cba0f4")]
+const FLEET_WEAPON_FRAMES := {
+	1: preload("res://assets/flight/fleet_laser.png"),
+	3: preload("res://assets/flight/fleet_emp.png"),
+	4: preload("res://assets/flight/fleet_rail.png"),
+}
+const WARP_ARRIVAL_SECONDS := 0.62
 const MAX_TEST_ENEMIES := 16
 
 const FLEET_PRICES := [240, 4500, 0]
@@ -163,6 +181,15 @@ var scan_enemy := false
 var incident_seen := false
 var notice := ""
 var in_arena := false
+var fleet_arena := false
+var fleet_running := false
+var fleet_environment: int = Galaxy.Hazard.QUIET
+var fleet_environment_origin := Vector2.ZERO
+var fleet_environment_time := 0.0
+var fleet_environment_seed := 1
+var fleet_computer := FleetComputer.new()
+var fleet_plans: Dictionary[int, int] = {}
+var warp_arrival_remaining := 0.0
 var in_training := false
 var training_can_dock := false
 var training_hint := ""
@@ -173,6 +200,9 @@ var merchant_state := {}
 var merchant_goal := Vector2.ZERO
 const PORT_SECURITY_RADIUS := 1250.0
 var allies: Array[EnemyShip] = []
+var station_guards: Array[EnemyShip] = []
+var _guard_clock := 0.0
+var _guard_slots := 1
 var drones: Array[Drone] = []
 var wrecks: Array[Wreck] = []
 var asteroids: Array[Belt.Rock] = []
@@ -181,6 +211,8 @@ var deep_asteroids: Array[Belt.Rock] = []
 var _destroyed_asteroids := {}
 var _asteroid_time := 0.0
 var _asteroid_chunk := Vector2i.MAX
+var _derelict_body := Physics.Body.new()
+var away_team: Array[DeckSimulation.CrewMember] = []
 var _wrecks_by_system: Dictionary[int, Array] = {}
 var enemy: EnemyShip:
 	get:
@@ -252,6 +284,8 @@ func reset() -> void:
 	body.shield.reset()
 	body.shield.online = false
 	_spawn_ship()
+	if fleet_arena:
+		set_fleet_environment(fleet_environment, fleet_environment_seed)
 	set_test_physics(test_mass, test_thrust)
 	set_test_damage(player_damage, enemy_damage)
 	notice = "Получен сигнал бедствия со станции «Каскад»."
@@ -307,13 +341,22 @@ func clear_test_enemies() -> void:
 		projectiles[index].queue_free()
 		projectiles.remove_at(index)
 	scan_enemy = false
+	if fleet_arena:
+		set_fleet_environment(fleet_environment, fleet_environment_seed)
 	changed.emit()
 
 
 func _clear_enemies() -> void:
+	fleet_running = false
+	fleet_plans.clear()
+	fleet_computer.reset()
 	for hostile in enemies:
 		hostile.queue_free()
 	enemies.clear()
+	for guard in station_guards:
+		guard.queue_free()
+	station_guards.clear()
+	_guard_clock = 0.0
 	drones.clear()
 	scan_index = 0
 	_spawn_slot = 0
@@ -338,7 +381,7 @@ func set_test_damage(player: bool, hostiles: bool) -> void:
 		member.immune = in_arena and not hostiles
 
 
-func _spawn_enemy(at: Vector2, kind: Opponent = Opponent.DRILL) -> EnemyShip:
+func _spawn_enemy(at: Vector2, kind: Opponent = Opponent.DRILL, armament := -1, special := -1) -> EnemyShip:
 	var scene := FIGHTER_SCENE
 	if kind == Opponent.DRILL:
 		scene = DRILL_SCENE
@@ -350,6 +393,29 @@ func _spawn_enemy(at: Vector2, kind: Opponent = Opponent.DRILL) -> EnemyShip:
 	if kind == Opponent.MISSILE_FIGHTER:
 		hostile.weapon = MISSILE_WEAPON
 		hostile.call_sign = "Ракетчик"
+	match kind:
+		Opponent.DRILL: hostile.fleet_role = EnemyShip.FleetRole.DRILL
+		Opponent.SWARM: hostile.fleet_role = EnemyShip.FleetRole.CARRIER
+		Opponent.INTERCEPTOR: hostile.fleet_role = EnemyShip.FleetRole.BOARDER
+	if armament >= 0:
+		hostile.weapon = TEST_WEAPONS[armament]
+		hostile.weapon_frames = FLEET_WEAPON_FRAMES.get(armament)
+		if hostile.weapon_frames != null:
+			var atlas := AtlasTexture.new()
+			atlas.atlas = hostile.weapon_frames
+			atlas.region = Rect2(0, 0, 64, 64)
+			hostile.sprite = atlas
+	var hull: Array = FLEET_HULLS.get(3 if special == 5 else special, [])
+	if not hull.is_empty():
+		hostile.sprite = hull[0]
+		hostile.model = hull[1]
+		hostile.hull_wreck = hull[2]
+		hostile.sprite_size = 80.0 if special == 6 else 64.0
+		if special == 4:
+			hostile.layout_override = DeckSimulation.RESCUE_LAYOUT
+		if special == 6:
+			hostile.weapon = null
+			hostile.fleet_role = EnemyShip.FleetRole.TRANSPORT
 	hostile.position = at
 	hostile.heading = at.angle_to_point(ship_position)
 	add_child(hostile)
@@ -360,7 +426,89 @@ func _spawn_enemy(at: Vector2, kind: Opponent = Opponent.DRILL) -> EnemyShip:
 	return hostile
 
 
+func place_fleet_ship(at: Vector2, side: int, armament: int) -> bool:
+	if not fleet_arena or fleet_running or enemies.size() >= 30 or side < 0 or side >= FLEET_COLORS.size() \
+			or armament < 0 or armament >= TEST_WEAPONS.size() + FLEET_SPECIAL_SHIPS.size():
+		return false
+	for ship in enemies:
+		if ship.position.distance_squared_to(at) < 70.0 ** 2:
+			return false
+	var special := armament - TEST_WEAPONS.size()
+	var kind := Opponent.FIGHTER
+	match special:
+		0: kind = Opponent.DRILL
+		1: kind = Opponent.SWARM
+		2: kind = Opponent.INTERCEPTOR
+		5: kind = Opponent.MISSILE_FIGHTER
+	var ship := _spawn_enemy(at, kind, armament if special < 0 else -1, special)
+	ship.body.fleet_side = side
+	ship.call_sign = TEST_WEAPONS[armament].title if special < 0 else FLEET_SPECIAL_SHIPS[special]
+	fleet_computer.reset()
+	enemies.append(ship)
+	changed.emit()
+	return true
+
+
+func toggle_fleet_battle() -> void:
+	var sides := {}
+	for ship in enemies:
+		if not ship.disabled():
+			sides[ship.body.fleet_side] = true
+	if fleet_running or sides.size() >= 2:
+		fleet_running = not fleet_running
+		fleet_computer.reset()
+	changed.emit()
+
+
+func set_fleet_environment(environment: int, map_seed := 1) -> void:
+	if not fleet_arena or fleet_running or environment < 0 or environment >= FLEET_ENVIRONMENTS.size():
+		return
+	fleet_environment = environment
+	fleet_environment_seed = map_seed
+	fleet_environment_time = 0.0
+	_radiation_time = 0.0
+	fleet_environment_origin = ship_position
+	asteroids.clear()
+	if environment == Galaxy.Hazard.ASTEROIDS:
+		var parent_center := ship_position - Vector2(940.0, 0).rotated(fposmod(map_seed * 0.314, TAU))
+		for rock in Belt.inner_field(parent_center, map_seed):
+			if rock.origin.distance_squared_to(ship_position) < 730.0 ** 2:
+				asteroids.append(rock)
+	changed.emit()
+
+
+func _advance_fleet_environment(delta: float) -> void:
+	fleet_environment_time += delta
+	_apply_galaxy_hazards(delta)
+	if fleet_environment == FLEET_ION_CLOUDS:
+		_apply_ion_hazards(delta)
+	if fleet_environment != Galaxy.Hazard.ASTEROIDS:
+		return
+	for index in range(asteroids.size() - 1, -1, -1):
+		var rock := asteroids[index]
+		rock.advance(fleet_environment_time)
+		for ship in enemies:
+			if not ship.disabled() and ship.position.distance_squared_to(rock.position) <= (rock.radius + ship.body.shield_radius() * 0.65) ** 2:
+				_hit_asteroid(rock, ship.deck, ship.body)
+				asteroids.remove_at(index)
+				break
+
+
+func _fleet_terrain(at: Vector2) -> Dictionary:
+	var environment := galaxy_hazard()
+	var ion := (environment == Galaxy.Hazard.ION and at.distance_to(environment_origin()) > 300.0) \
+		or (has_local_ion_clouds() and _inside_ion(at))
+	var hazard := _gravity_force(at).length() / 58.0 if environment == Galaxy.Hazard.GRAVITY else 0.0
+	if environment == Galaxy.Hazard.ASTEROIDS:
+		for rock in asteroids:
+			hazard = maxf(hazard, 1.0 - at.distance_to(rock.position) / (rock.radius + 110.0))
+	return {"ion": float(ion), "hazard": hazard + float(ion),
+		"radiation": float(environment == Galaxy.Hazard.ACTIVE)}
+
+
 func _spawn_ship() -> void:
+	recall_away_team()
+	warp_arrival_remaining = 0.0
 	_clear_traffic()
 	stop_laser()
 	_laser_spent = false
@@ -373,6 +521,11 @@ func _spawn_ship() -> void:
 	angular_velocity = 0.0
 	body.active.clear()
 	station_body.position = station_position()
+	_derelict_body.model = preload("res://flight/models/cloaked_derelict.tres")
+	_derelict_body.fixed = true
+	_derelict_body.heading = -PI * 0.5
+	if derelict_here():
+		_derelict_body.position = derelict_position()
 	station_defense = null
 	station_body.shield = null
 	_radiation_time = 0.0
@@ -539,9 +692,10 @@ func _advance_jump(delta: float) -> void:
 		if jump_remaining == 0.0:
 			var target := jump_target
 			jump_target = -1
-			jump(target)
+			if jump(target):
+				warp_arrival_remaining = WARP_ARRIVAL_SECONDS
 			if not jump_route.is_empty():
-				transit_remaining = transit_duration
+				transit_remaining = maxf(transit_duration, warp_arrival_remaining)
 	elif not jump_route.is_empty():
 		transit_remaining = move_toward(transit_remaining, 0.0, delta)
 		if transit_remaining == 0.0:
@@ -596,6 +750,7 @@ func jump(destination: int) -> bool:
 	if galaxy != null:
 		_clear_enemies()
 		_enter_traffic()
+		_enter_station_guards()
 		_enter_contract_area()
 		_deploy_allies(false)
 		galaxy.visited[destination] = true
@@ -742,6 +897,15 @@ func _finish_docking() -> void:
 
 func _physics_process(delta: float) -> void:
 	delta *= simulation_speed
+	if fleet_arena:
+		if fleet_running:
+			_advance_fleet_environment(delta)
+			_advance_battle(delta)
+			_advance_wrecks(delta)
+			_advance_weapons(delta)
+			changed.emit()
+		return
+	warp_arrival_remaining = move_toward(warp_arrival_remaining, 0.0, delta)
 	if galaxy != null and battle_result.is_empty():
 		galaxy.elapsed += delta
 	if not battle_result.is_empty():
@@ -912,7 +1076,7 @@ func weapon_status() -> String:
 
 
 func fire() -> bool:
-	if jump_target >= 0:
+	if fleet_arena or jump_target >= 0:
 		return false
 	if weapon == null or weapon.projectile == null or docked or docking_time > 0.0 or stage == Stage.COMPLETE or not battle_result.is_empty():
 		return false
@@ -1080,7 +1244,9 @@ func _advance_weapons(delta: float) -> bool:
 
 
 func _weapon_targets() -> Array[Weapons.Target]:
-	var targets: Array[Weapons.Target] = [Weapons.Target.new(body, deck, false)]
+	var targets: Array[Weapons.Target] = []
+	if not fleet_arena:
+		targets.append(Weapons.Target.new(body, deck, false))
 	if station_defense != null and not station_defense.disabled():
 		targets.append(station_defense)
 	if is_instance_valid(merchant) and not merchant.disabled():
@@ -1090,6 +1256,10 @@ func _weapon_targets() -> Array[Weapons.Target]:
 		targets.append(trader)
 	for ally in allies:
 		targets.append(Weapons.Target.new(ally.body, ally.deck, false))
+	for guard in station_guards:
+		var patrol := Weapons.Target.new(guard.body, guard.deck, false)
+		patrol.neutral = true
+		targets.append(patrol)
 	for hostile in enemies:
 		targets.append(Weapons.Target.new(hostile.body, hostile.deck, true))
 	for drone in drones:
@@ -1119,16 +1289,35 @@ func _launch_shot(profile: WeaponProfile, shooter: Physics.Body, mount: Vector2,
 func _advance_battle(delta: float) -> bool:
 	if not battle_result.is_empty() or stage == Stage.COMPLETE:
 		return false
-	if deck.disabled():
+	if not fleet_arena and deck.disabled():
 		_begin_defeat()
 		return true
+	var fleet_groups := {}
+	if fleet_arena:
+		for ship in enemies:
+			if not ship.disabled():
+				var side := ship.body.fleet_side
+				if not fleet_groups.has(side):
+					fleet_groups[side] = []
+				fleet_groups[side].append(ship)
+		if fleet_groups.size() <= 1:
+			fleet_running = false
+			notice = "Победила сторона %d." % (int(fleet_groups.keys()[0]) + 1) if fleet_groups.size() == 1 else "Бой завершён."
 	_advance_allies(delta)
 	var merchant_contact_changed := _resolve_merchant_collisions()
 	var station_active := _advance_station_defense(delta)
+	var guards_active := _advance_station_guards(delta)
 	var fleet_contact := _resolve_fleet_contacts(delta)
 	if enemies.is_empty() and drones.is_empty():
-		return station_active or merchant_contact_changed or fleet_contact or not allies.is_empty()
+		return station_active or guards_active or merchant_contact_changed or fleet_contact or not allies.is_empty()
 	var obstacles := _wreck_colliders()
+	for guard in station_guards:
+		obstacles.append(guard.body)
+	if fleet_arena:
+		fleet_computer.update(fleet_groups, obstacles, delta, null, _fleet_terrain if fleet_environment != Galaxy.Hazard.QUIET else Callable())
+		fleet_plans.clear()
+		for side in fleet_computer.orders:
+			fleet_plans[side] = fleet_computer.orders[side].plan
 	var pressure: Dictionary[Physics.Body, int] = {}
 	for index in range(enemies.size() - 1, -1, -1):
 		var hostile := enemies[index]
@@ -1140,6 +1329,8 @@ func _advance_battle(delta: float) -> bool:
 				1.28 if operator != null and operator.specialty == DeckSimulation.SHIELD_TECH else 1.0)
 		hostile.hit_remaining = move_toward(hostile.hit_remaining, 0.0, delta)
 		if hostile.disabled():
+			if hostile.station_guard:
+				galaxy.politics.lose_ships(galaxy, current_system, 1)
 			if hostile.contract_pirate:
 				var hunt := _local_contract(Galaxy.Contract.HUNT)
 				if not hunt.is_empty():
@@ -1159,6 +1350,8 @@ func _advance_battle(delta: float) -> bool:
 			if hostile != _cascade_enemy:
 				hostile.queue_free()
 			enemies.remove_at(index)
+		elif fleet_arena:
+			_advance_combat_fleet_ship(hostile, fleet_groups, obstacles, delta)
 		elif not in_training:
 			hostile.obstacles = obstacles
 			hostile.belt_center = station_position() if not in_arena else Vector2.INF
@@ -1184,8 +1377,17 @@ func _advance_battle(delta: float) -> bool:
 	_advance_drones(delta)
 	for index in range(enemies.size()):
 		var hostile := enemies[index]
-		_resolve_enemy_contact(hostile, delta)
+		if not fleet_arena:
+			_resolve_enemy_contact(hostile, delta)
 		for other in range(index + 1, enemies.size()):
+			var rival := enemies[other]
+			if fleet_arena and hostile.body.fleet_side != rival.body.fleet_side:
+				if hostile.can_ram():
+					_resolve_ship_contact(rival.body, rival.deck, hostile)
+					continue
+				if rival.can_ram():
+					_resolve_ship_contact(hostile.body, hostile.deck, rival)
+					continue
 			var hit := Physics.contact(hostile.body, enemies[other].body)
 			if hit != null:
 				var second := enemies[other]
@@ -1195,13 +1397,123 @@ func _advance_battle(delta: float) -> bool:
 	return true
 
 
+func _advance_combat_fleet_ship(ship: EnemyShip, groups: Dictionary, obstacles: Array[Physics.Body], delta: float) -> void:
+	var side := ship.body.fleet_side
+	var roster: Array = groups[side]
+	var lane := obstacles.duplicate()
+	for friend: EnemyShip in roster:
+		lane.append(friend.body)
+	ship.obstacles = lane
+	var order: Dictionary = fleet_computer.orders.get(side, {})
+	var selected: Variant = order.get("target")
+	var target: EnemyShip = selected as EnemyShip if is_instance_valid(selected) else null
+	if ship is Interceptor and is_instance_valid(ship.fleet_boarding_target):
+		var boarded := ship.fleet_boarding_target as EnemyShip
+		if not boarded.disabled() and ship.team.any(func(member: DeckSimulation.CrewMember) -> bool:
+				return member in boarded.deck.boarders):
+			target = boarded
+	if not is_instance_valid(target) or target.disabled():
+		ship.combat_target = null
+		ship.advance(delta, ship.position, Vector2.ZERO, true)
+		return
+	var plan: int = order.plan
+	var hull := ship.deck.hull.integrity / DeckSimulation.Hull.HULL_MAX
+	ship.retreating = plan == FleetTactics.Plan.WITHDRAW or hull < float(order.retreat)
+	var axis: Vector2 = order.center.direction_to(target.position)
+	if axis.is_zero_approx():
+		axis = Vector2.RIGHT
+	var slot := roster.find(ship)
+	var wing := -1.0 if slot % 2 == 0 else 1.0
+	var row := floorf(slot * 0.5)
+	var reach := _fleet_weapon_range(ship.weapon) if ship.weapon != null else 260.0
+	var sideways := axis.orthogonal() * wing * (80 + row * 42.0) * float(order.spread)
+	var depth: float = order.depth
+	var formation := target.position - axis * (reach * 0.62 + row * 35.0) * depth + sideways
+	match plan:
+		FleetTactics.Plan.FLANK:
+			formation = target.position - axis.rotated(wing * 0.90 * float(order.spread)) * (reach * 0.64 + row * 35.0) * depth
+		FleetTactics.Plan.STANDOFF:
+			formation -= axis * 42.0
+		FleetTactics.Plan.SCREEN:
+			formation = order.center + axis * 65.0 + sideways
+		FleetTactics.Plan.FOCUS:
+			formation = target.position - axis * reach * 0.68 * depth + sideways
+		FleetTactics.Plan.EMP_BREACH:
+			var emp := ship.weapon != null and ship.weapon.kind == WeaponProfile.Kind.EMP
+			formation -= axis * (0.0 if emp or not target.deck.emp_timers.is_empty() else 70.0)
+		FleetTactics.Plan.RAM, FleetTactics.Plan.BOARD:
+			formation += sideways * 0.5
+		FleetTactics.Plan.SWARM:
+			formation -= axis * (95.0 if ship.fleet_role == EnemyShip.FleetRole.CARRIER else 20.0)
+		FleetTactics.Plan.RELIEF:
+			formation -= axis * (145.0 if hull < 0.48 else -22.0)
+	var specialist := ship.fleet_role in [EnemyShip.FleetRole.DRILL, EnemyShip.FleetRole.CARRIER, EnemyShip.FleetRole.BOARDER]
+	var ranged := ship.weapon != null and ship.weapon.kind in [WeaponProfile.Kind.MISSILE, WeaponProfile.Kind.RAIL]
+	formation = FleetTactics.Maneuvers.position(order.pattern, formation, axis, slot, roster.size(),
+		reach, hull, specialist, ranged, order.beat)
+	if ship.fleet_role == EnemyShip.FleetRole.TRANSPORT:
+		formation = order.center - axis * 190.0 + sideways
+	if ship.retreating:
+		formation = ship.position - axis * 340.0
+	ship.combat_target = target.body if not ship.retreating else null
+	if ship.fleet_role == EnemyShip.FleetRole.DRILL and not ship.retreating:
+		ship.advance(delta, target.position, target.velocity)
+		return
+	var offset := target.position - ship.position
+	var shot_speed := 510.0
+	if ship.weapon != null:
+		match ship.weapon.kind:
+			WeaponProfile.Kind.RAIL: shot_speed = ship.weapon.rail_speed
+			WeaponProfile.Kind.EMP: shot_speed = ship.weapon.emp_speed
+	var aim := (offset + target.velocity * minf(offset.length() / shot_speed, 0.65)).angle()
+	if ship.weapon == null or ship.weapon.kind in [WeaponProfile.Kind.LASER, WeaponProfile.Kind.MISSILE]:
+		aim = offset.angle()
+	if ship is SwarmShip:
+		ship.launch_timer = move_toward(ship.launch_timer, 0.0, delta)
+		ship.orbit_phase = wrapf(ship.orbit_phase + Drone.ORBIT_SPIN * delta, -PI, PI)
+		if offset.length_squared() < 530.0 ** 2 and not ship.retreating:
+			_maybe_launch_drone(ship)
+	if ship is Interceptor and not ship.retreating:
+		ship.advance_boarding(delta, target.deck, target.position)
+		ship.fleet_boarding_target = target
+	ship.advance(delta, formation, target.velocity if not ship.retreating else Vector2.ZERO, true, null if ship.retreating else aim)
+	if ship.weapon == null or ship.retreating:
+		return
+	# Let the EMP ship open the engagement when it is in range and ready to fire.
+	if plan == FleetTactics.Plan.EMP_BREACH and ship.weapon.kind != WeaponProfile.Kind.EMP \
+			and ship.weapon.kind != WeaponProfile.Kind.LASER and target.body.shield != null and target.body.shield.active():
+		if roster.any(func(friend: EnemyShip) -> bool:
+			return (friend.weapon != null and friend.weapon.kind == WeaponProfile.Kind.EMP and friend.weapons_cooldown <= 0.0
+				and friend.position.distance_to(target.position) < friend.weapon.emp_range * 0.86
+				and friend.deck.weapons_are_manned() and friend.deck.power.can_spend(friend.weapon.energy_cost)
+				and absf(angle_difference(friend.heading, friend.position.angle_to_point(target.position))) < 0.17)):
+			return
+	if _fleet_can_fire(ship, target.body, aim, lane, reach):
+		_fire_hostile(ship)
+
+
+func _fleet_weapon_range(profile: WeaponProfile) -> float:
+	match profile.kind:
+		WeaponProfile.Kind.EMP:
+			return profile.emp_range * 0.92
+		WeaponProfile.Kind.RAIL:
+			return 560.0
+		WeaponProfile.Kind.MISSILE:
+			return 420.0
+		_:
+			return 365.0
+
+
 func _enemy_target(hostile: EnemyShip, pressure: Dictionary[Physics.Body, int]) -> Physics.Body:
 	if hostile.pirate and is_instance_valid(merchant) and not merchant.disabled() \
 			and not _port_protects(merchant.position) and hostile.position.distance_to(ship_position) > 335.0:
 		return merchant.body
 	var target := body
 	var nearest := _target_cost(hostile, body, pressure.get(body, 0))
-	for ally in allies:
+	var defenders := allies
+	if not hostile.station_guard and _port_protects(hostile.position) and not station_guards.is_empty():
+		defenders = allies + station_guards
+	for ally in defenders:
 		var distance := _target_cost(hostile, ally.body, pressure.get(ally.body, 0))
 		if not ally.disabled() and distance < nearest:
 			target = ally.body
@@ -1324,15 +1636,27 @@ func _advance_allies(delta: float) -> void:
 		return
 	var targets := _weapon_targets()
 	var focus := _fleet_focus(targets)
+	var obstacles := _wreck_colliders()
+	var contacts := enemies.filter(func(ship: EnemyShip) -> bool:
+		return not ship.disabled() and ship.position.distance_squared_to(ship_position) < 820.0 ** 2)
+	var groups := {0: allies, 1: contacts} if not contacts.is_empty() else {}
+	var terrain := _fleet_terrain if galaxy_hazard() != Galaxy.Hazard.QUIET or has_local_ion_clouds() else Callable()
+	fleet_computer.update(groups, obstacles, delta, body, terrain)
+	var order: Dictionary = fleet_computer.orders.get(0, {})
+	var leader_target: Variant = order.get("target")
+	if is_instance_valid(leader_target) and leader_target in contacts:
+		focus = leader_target.body
+	else:
+		order = {}
+	var plan: int = order.get("plan", FleetTactics.Plan.LINE)
 	var secondary := _fleet_focus(targets, focus) if allies.size() >= 4 and focus != null else null
 	var axis := Vector2.from_angle(heading)
 	if focus != null and not ship_position.is_equal_approx(focus.position):
 		axis = ship_position.direction_to(focus.position)
-	var obstacles := _wreck_colliders()
 	obstacles.append(body)
 	if has_station():
 		obstacles.append(station_body)
-	for ally in allies:
+	for ally in allies + station_guards:
 		obstacles.append(ally.body)
 
 	for ally in allies:
@@ -1344,7 +1668,7 @@ func _advance_allies(delta: float) -> void:
 		var formation_speed := velocity
 		var aim: Variant = null
 		var condition := ally.deck.hull.integrity / DeckSimulation.Hull.HULL_MAX
-		ally.retreating = condition < (0.55 if ally.retreating else 0.34)
+		ally.retreating = condition < (0.55 if ally.retreating else 0.34) or plan == FleetTactics.Plan.WITHDRAW
 		ally.combat_target = null
 		if ally.retreating:
 			var withdrawal := axis if focus != null else Vector2.ZERO
@@ -1356,10 +1680,17 @@ func _advance_allies(delta: float) -> void:
 				attack_axis = axis
 			var missiles := ally.weapon != null and ally.weapon.kind == WeaponProfile.Kind.MISSILE
 			var assault := contact == station_body
-			var distance := (335.0 if missiles else 205.0) + (45.0 if assault else 0.0) + rank * 17.0
+			var distance := ((335.0 if missiles else 205.0) + (45.0 if assault else 0.0) + rank * 17.0) * float(order.get("depth", 1.0))
 			# Against a station, spread the approach so the firing lanes do not overlap.
-			var separation := (120.0 if assault else 75.0) + rank * 57.0
+			var separation := ((120.0 if assault else 75.0) + rank * 57.0) * float(order.get("spread", 1.0))
+			match plan:
+				FleetTactics.Plan.FLANK: attack_axis = attack_axis.rotated(flank * 0.55)
+				FleetTactics.Plan.STANDOFF: distance += 36.0
+				FleetTactics.Plan.SCREEN: distance = maxf(distance, ship_position.distance_to(contact.position) - 70.0)
+				FleetTactics.Plan.RELIEF: distance += 100.0 if condition < 0.48 else -22.0
 			formation = contact.position - attack_axis * distance + attack_axis.orthogonal() * flank * separation
+			formation = FleetTactics.Maneuvers.position(order.get("pattern", 0), formation, attack_axis,
+				index, allies.size(), distance, condition, false, missiles, order.get("beat", 0))
 			formation_speed = contact.velocity
 			ally.combat_target = contact
 			var offset := contact.position - ally.position
@@ -1389,9 +1720,9 @@ func _fleet_focus(targets: Array[Weapons.Target], primary: Physics.Body = null) 
 	return focus
 
 
-func _fleet_can_fire(ally: EnemyShip, target: Physics.Body, aim: float, obstacles: Array[Physics.Body]) -> bool:
+func _fleet_can_fire(ally: EnemyShip, target: Physics.Body, aim: float, obstacles: Array[Physics.Body], reach := 414.0) -> bool:
 	if ally.weapon == null or ally.weapons_cooldown > 0.0 or not ally.deck.weapons_are_manned() \
-			or ally.deck.power.energy < ally.weapon.energy_cost + 8.0 or ally.position.distance_squared_to(target.position) > 414.0 ** 2 \
+			or ally.deck.power.energy < ally.weapon.energy_cost + 8.0 or ally.position.distance_squared_to(target.position) > reach ** 2 \
 			or absf(angle_difference(ally.heading, aim)) > 0.14:
 		return false
 	var muzzle := ally.body.model.world_point(ally.body.model.muzzle, ally.position, ally.heading)
@@ -1428,14 +1759,19 @@ func capture_recipients() -> Array[int]:
 func transfer_station(owner: int) -> void:
 	if owner not in capture_recipients():
 		return
-	var star := system_data(current_system)
-	star.owner = owner
+	var former: int = system_data(current_system).owner
+	galaxy.change_control(current_system, owner, "Передача станции", true)
+	galaxy.politics.change_relation(former, owner, -28)
+	for guard in enemies.duplicate():
+		if guard.station_guard:
+			enemies.erase(guard)
+			guard.queue_free()
 	station_defense.aggressed = false
 	station_defense.surrendered = false
 	station_defense.damage_received = 0.0
 	station_defense.alerted = false
 	galaxy.change_standing(owner, 28)
-	galaxy._rebuild_territories()
+	_enter_station_guards()
 	notice = "Станция передана державе «%s»." % Galaxy.EMPIRES[owner]
 	if save_galaxy(true) != OK:
 		_store_station_defense()
@@ -1454,6 +1790,77 @@ func _store_station_defense() -> void:
 		galaxy.defenses[current_system] = data
 
 
+func _enter_station_guards() -> void:
+	for guard in station_guards:
+		guard.queue_free()
+	station_guards.clear()
+	var count := galaxy.politics.garrison(galaxy, current_system)
+	_guard_slots = maxi(1, count)
+	for index in count:
+		var angle := -PI * 0.7 + float(index) * TAU / float(count)
+		var guard := _spawn_enemy(station_position() + Vector2.from_angle(angle) * 410.0,
+			Opponent.MISSILE_FIGHTER if index % 4 == 2 else Opponent.FIGHTER)
+		guard.station_guard = true
+		guard.call_sign = "Гарнизон · %02d" % (index + 1)
+		guard.encounter_slot = index
+		guard.heading = angle + PI * 0.5
+		station_guards.append(guard)
+
+
+func _advance_station_guards(delta: float) -> bool:
+	if station_guards.is_empty():
+		return false
+	if _station_hostile() and distance_to_station() <= Defense.WARN_RANGE:
+		enemies.append_array(station_guards)
+		station_guards.clear()
+		return true
+	_guard_clock += delta
+	var obstacles := _wreck_colliders()
+	obstacles.append(station_body)
+	obstacles.append(body)
+	if is_instance_valid(merchant):
+		obstacles.append(merchant.body)
+	for ship in allies + station_guards + enemies:
+		obstacles.append(ship.body)
+	var target: Physics.Body
+	var nearest := INF
+	for hostile in enemies:
+		var distance := hostile.position.distance_squared_to(station_position())
+		if not hostile.disabled() and _port_protects(hostile.position) and distance < nearest:
+			target = hostile.body
+			nearest = distance
+	for index in range(station_guards.size() - 1, -1, -1):
+		var guard := station_guards[index]
+		if guard.disabled():
+			galaxy.politics.lose_ships(galaxy, current_system, 1)
+			_add_wreck(guard)
+			guard.queue_free()
+			station_guards.remove_at(index)
+			continue
+		var angle := -PI * 0.7 + float(guard.encounter_slot) * TAU / float(_guard_slots) + _guard_clock * 0.065
+		var patrol := station_position() + Vector2.from_angle(angle) * 410.0
+		var aim: Variant = guard.position.angle_to_point(target.position) if target != null else null
+		guard.obstacles = obstacles
+		guard.belt_center = station_position()
+		guard.hit_remaining = move_toward(guard.hit_remaining, 0.0, delta)
+		if guard.body.shield != null:
+			var operator := guard.deck.operator_at(DeckSimulation.WorkPose.SHIELD)
+			guard.body.shield.advance(delta, operator != null and not guard.deck.hacked(guard.deck.shield_tile))
+		guard.advance(delta, patrol, Vector2.ZERO, true, aim)
+		guard.combat_target = target
+		_resolve_ship_contact(body, deck, guard, false)
+		_resolve_wreck_contact(guard.body, station_body)
+		for ally in allies:
+			_resolve_ship_contact(ally.body, ally.deck, guard, false)
+		for hostile in enemies:
+			_resolve_ship_contact(guard.body, guard.deck, hostile)
+		for other in range(index + 1, station_guards.size()):
+			_resolve_ship_contact(guard.body, guard.deck, station_guards[other], false)
+		if target != null and _fleet_can_fire(guard, target, float(aim), obstacles):
+			_fire_hostile(guard, false)
+	return true
+
+
 func _advance_station_defense(delta: float) -> bool:
 	var defense := station_defense
 	if defense == null:
@@ -1465,6 +1872,7 @@ func _advance_station_defense(delta: float) -> bool:
 			galaxy.change_standing(owner, -85)
 			galaxy.economy.lose_station(current_system, system_data(current_system).station, galaxy.day)
 			_store_station_defense()
+			galaxy.politics.refresh(galaxy)
 			notice = "Станция уничтожена. Подойдите к обломкам, чтобы забрать добычу."
 			if docked or docking_time > 0.0:
 				docked = false
@@ -1535,6 +1943,7 @@ func _maybe_launch_drone(carrier: SwarmShip) -> void:
 	var phase := carrier.orbit_phase + slot * TAU / SwarmShip.DRONE_LIMIT
 	var drone := Drone.new(carrier.position, phase)
 	drone.carrier_id = carrier.get_instance_id()
+	drone.body.fleet_side = carrier.body.fleet_side
 	drone.orbit_slot = slot
 	drone.body.velocity = carrier.velocity
 	drone.damage_enabled = not in_arena or enemy_damage
@@ -1547,8 +1956,8 @@ func _advance_drones(delta: float) -> void:
 	if station_defense != null and station_defense.alerted and not station_defense.disabled():
 		carriers[Defense.CARRIER_ID] = true
 	for hostile in enemies:
-		if hostile is SwarmShip:
-			carriers[hostile.get_instance_id()] = true
+		if hostile is SwarmShip and not hostile.disabled():
+			carriers[hostile.get_instance_id()] = hostile
 	for index in range(drones.size() - 1, -1, -1):
 		var drone := drones[index]
 		if not carriers.has(drone.carrier_id):
@@ -1565,8 +1974,17 @@ func _advance_drones(delta: float) -> void:
 			wrecks.append(wreck)
 			drones.remove_at(index)
 			continue
-		var target := _closest_friendly_body(drone.body.position)
-		drone.advance(delta, target.position, target.velocity, ship_position)
+		var target: Physics.Body
+		if fleet_arena:
+			var carrier: EnemyShip = carriers.get(drone.carrier_id)
+			target = carrier.combat_target if is_instance_valid(carrier) else null
+			if target == null:
+				drone.advance(delta, carrier.position if is_instance_valid(carrier) else drone.body.position,
+					Vector2.ZERO, drone.body.position)
+				continue
+		else:
+			target = _closest_friendly_body(drone.body.position)
+		drone.advance(delta, target.position, target.velocity, target.position if fleet_arena else ship_position)
 		if not in_arena:
 			Belt.constrain(drone.body, station_position())
 		if drone.shot_requested and _launch_shot(DRONE_WEAPON, drone.body, drone.body.model.muzzle, drone.body.heading, true):
@@ -1596,6 +2014,8 @@ func _wreck_colliders() -> Array[Physics.Body]:
 	for wreck in wrecks:
 		if wreck.collider != null:
 			obstacles.append(wreck.collider)
+	if derelict_here():
+		obstacles.append(_derelict_body)
 	return obstacles
 
 
@@ -1615,16 +2035,23 @@ func _advance_wrecks(delta: float) -> bool:
 		obstacle.heading = wrapf(obstacle.heading + obstacle.spin * delta, -PI, PI)
 		if has_station():
 			_resolve_wreck_contact(station_body, obstacle)
-		_resolve_wreck_contact(body, obstacle)
+		if not fleet_arena:
+			_resolve_wreck_contact(body, obstacle)
 		if is_instance_valid(merchant):
 			_resolve_wreck_contact(merchant.body, obstacle)
 		for hostile in enemies:
 			_resolve_wreck_contact(hostile.body, obstacle)
-		for ally in allies:
+		for ally in allies + station_guards:
 			_resolve_wreck_contact(ally.body, obstacle)
 		wreck.velocity = obstacle.velocity
 		wreck.position = obstacle.model.world_point(Vector2.ZERO, obstacle.position, obstacle.heading)
 		wreck.rotation = obstacle.heading + PI * 0.5
+	if derelict_here():
+		_resolve_wreck_contact(body, _derelict_body)
+		if is_instance_valid(merchant):
+			_resolve_wreck_contact(merchant.body, _derelict_body)
+		for ship in enemies + allies + station_guards:
+			_resolve_wreck_contact(ship.body, _derelict_body)
 	if delta > 0.0:
 		acceleration += (velocity - previous_velocity) / delta
 	return updated
@@ -1654,8 +2081,10 @@ func _fire_hostile(hostile: EnemyShip, hostile_to_player := true) -> void:
 		var angle := hostile.heading + deg_to_rad(randf_range(-spread, spread))
 		if not _launch_shot(profile, hostile.body, mount, angle, hostile_to_player, hostile.combat_target):
 			return
+		if profile.kind == WeaponProfile.Kind.LASER:
+			projectiles.back().channel_time = 0.48
 	hostile.deck.power.spend(profile.energy_cost)
-	hostile.weapons_cooldown = profile.cooldown
+	hostile.weapons_cooldown = maxf(profile.cooldown, 0.75) if profile.kind == WeaponProfile.Kind.LASER else profile.cooldown
 	hostile.flash_remaining = FLASH_SECONDS
 	weapon_fired.emit(profile.kind)
 
@@ -1743,19 +2172,19 @@ func _advance_asteroids(delta := 0.0) -> bool:
 			field.remove_at(index)
 			if galaxy != null or rock.id.z >= Belt.COUNT:
 				_destroyed_asteroids[current_system][rock.id] = true
-			_hit_asteroid(rock)
+			_hit_asteroid(rock, deck, body)
 			hit = true
 	return hit
 
 
-func _hit_asteroid(rock: Belt.Rock) -> void:
-	var direction := rock.position.direction_to(ship_position)
+func _hit_asteroid(rock: Belt.Rock, interior: DeckSimulation, ship: Physics.Body) -> void:
+	var direction := rock.position.direction_to(ship.position)
 	if direction.is_zero_approx():
-		direction = -Vector2.from_angle(heading)
-	var impact_speed := maxf(0.0, -velocity.dot(direction))
-	deck.apply_hit(clampf(14.0 + impact_speed * 0.19, 15.0, 48.0), 0.48, 8.0,
-		(-direction).rotated(-heading - PI * 0.5))
-	velocity += direction * impact_speed * 0.65
+		direction = -Vector2.from_angle(ship.heading)
+	var impact_speed := maxf(0.0, -ship.velocity.dot(direction))
+	interior.apply_hit(clampf(14.0 + impact_speed * 0.19, 15.0, 48.0), 0.48, 8.0,
+		(-direction).rotated(-ship.heading - PI * 0.5))
+	ship.velocity += direction * impact_speed * 0.65
 	var burst := Wreck.new()
 	burst.position = rock.position
 	burst.size = rock.radius * 1.25
@@ -1787,6 +2216,7 @@ func start_galaxy(world: Galaxy, saved := {}) -> void:
 		deck.freight_count = ceili(float(galaxy.economy.cargo_used()) / 4.0) + (0 if galaxy.delivery.is_empty() else 1)
 		notice = "Партия загружена."
 	_enter_traffic()
+	_enter_station_guards()
 	_enter_contract_area()
 	changed.emit()
 
@@ -1991,15 +2421,6 @@ func journal_contracts() -> Array[Dictionary]:
 			job.kind = kind
 			job.result = "Готово к сдаче" if job.get("ready", false) or kind == Galaxy.Contract.DELIVERY and current_system == job.target else "В работе"
 			jobs.append(job)
-		for sector in galaxy.visited:
-			if system_data(sector).station.is_empty() or galaxy.station_destroyed(sector) or sector == active.get("source", -1):
-				continue
-			var job := galaxy.contract_offer(sector, kind)
-			if not job.is_empty():
-				job.kind = kind
-				var can_accept := active.is_empty() and galaxy.standing(system_data(sector).owner) >= Galaxy.Standing.NEUTRAL
-				job.result = "Доступно" if can_accept else "Ожидает"
-				jobs.append(job)
 	return jobs
 
 
@@ -2158,11 +2579,122 @@ func fit_relic(index: int) -> void:
 	_save_galaxy_purchase()
 
 
+func sell_metal_samples() -> void:
+	if not station_access():
+		return
+	var market := galaxy.economy
+	if market.metal_samples == 0:
+		return
+	var payment := market.metal_samples * Galaxy.Economy.METAL_SAMPLE_PRICE
+	market.metal_samples = 0
+	galaxy.credits += payment
+	notice = "Образцы редких металлов проданы за %d \uE000." % payment
+	_save_galaxy_purchase()
+
+
 func _save_galaxy_purchase() -> void:
 	deck.freight_count = ceili(float(galaxy.economy.cargo_used()) / 4.0) + (0 if galaxy.delivery.is_empty() else 1)
 	if save_galaxy(true) != OK:
 		notice = "Ошибка автосохранения."
 	changed.emit()
+
+
+func derelict_here() -> bool:
+	return galaxy != null and galaxy.derelict.present_in(current_system)
+
+
+func derelict_position() -> Vector2:
+	var arrival: Vector2 = system_data(current_system).arrival
+	var approach := arrival.direction_to(station_position())
+	if approach.is_zero_approx():
+		approach = Vector2.RIGHT
+	return arrival + approach.rotated(PI / 3.0) * 225.0
+
+
+func derelict_contact() -> bool:
+	return derelict_here() and not docked and docking_time <= 0.0 \
+		and galaxy_save_blocker().is_empty() and velocity.length() <= Adventure.PICKUP_SPEED \
+		and ship_position.distance_to(derelict_position()) <= Galaxy.CloakedDerelict.CONTACT_RANGE
+
+
+func _valid_away_team(team: Array[DeckSimulation.CrewMember]) -> bool:
+	return not team.is_empty() and team.all(func(member: DeckSimulation.CrewMember) -> bool:
+		return member in deck.crew and member.health > 0.0)
+
+
+func recall_away_team() -> void:
+	away_team.clear()
+
+
+func board_derelict(team: Array[DeckSimulation.CrewMember]) -> bool:
+	if not derelict_contact() or not away_team.is_empty() or not _valid_away_team(team):
+		return false
+	away_team.assign(team)
+	if galaxy.derelict.stage == Galaxy.CloakedDerelict.Stage.UNKNOWN:
+		galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.INVESTIGATING
+		notice = "Высадка на корабль-призрак."
+		_save_galaxy_purchase()
+	return true
+
+
+func inspect_derelict() -> void:
+	if not derelict_contact() or not _valid_away_team(away_team) or galaxy.derelict.evacuation_found \
+			or galaxy.derelict.stage != Galaxy.CloakedDerelict.Stage.INVESTIGATING:
+		return
+	galaxy.derelict.evacuation_found = true
+	notice = Galaxy.CloakedDerelict.CLUES
+	_save_galaxy_purchase()
+
+
+func destroy_derelict() -> bool:
+	if not derelict_contact() or not away_team.is_empty():
+		return false
+	galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DESTROYED
+	galaxy.economy.metal_samples += Galaxy.CloakedDerelict.SAMPLES
+	_derelict_explosion()
+	notice = Galaxy.CloakedDerelict.SALVAGE
+	_save_galaxy_purchase()
+	return true
+
+
+func remove_derelict_weapon(operator: DeckSimulation.CrewMember) -> String:
+	if not derelict_contact() or galaxy.derelict.stage != Galaxy.CloakedDerelict.Stage.INVESTIGATING \
+			or not _valid_away_team(away_team) or operator not in away_team:
+		return ""
+	if operator.specialty == DeckSimulation.ENGINEER or randf() < 0.5:
+		galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON
+		notice = Galaxy.CloakedDerelict.SECURED
+	else:
+		deck.lose_away_team(away_team)
+		galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DETONATED
+		_derelict_explosion()
+		notice = Galaxy.CloakedDerelict.DETONATION
+	recall_away_team()
+	var outcome := notice
+	_save_galaxy_purchase()
+	return outcome
+
+
+func _derelict_explosion() -> void:
+	var burst := Wreck.new()
+	burst.position = derelict_position()
+	burst.size = 158.0
+	burst.broken_hull = true
+	burst.vanishes = true
+	wrecks.append(burst)
+
+
+func can_deliver_derelict_weapon() -> bool:
+	return station_access() and galaxy.derelict.stage == Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON \
+		and current_system in galaxy.expeditions.labs
+
+
+func deliver_derelict_weapon() -> void:
+	if not can_deliver_derelict_weapon():
+		return
+	galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DIAGNOSIS
+	notice = Galaxy.CloakedDerelict.DIAGNOSIS + "."
+	_save_galaxy_purchase()
 
 
 func expedition_position() -> Vector2:
@@ -2273,13 +2805,19 @@ func survey_system(destination: int) -> void:
 		for drone in drones:
 			if not drone.disabled():
 				hostile_signals += 1
-		for ally in allies:
+		for ally in allies + station_guards:
 			if not ally.disabled():
 				friendly_signals += 1
 		if is_instance_valid(merchant) and not merchant.disabled():
 			friendly_signals += 1
 	else:
-		var traffic := galaxy.traffic.forecast(star, destination, galaxy.day, galaxy.seed_text, galaxy.economy.shipments)
+		var garrison := galaxy.politics.garrison(galaxy, destination)
+		if galaxy.standing(star.owner) == Galaxy.Standing.WANTED:
+			hostile_signals += garrison
+		else:
+			friendly_signals += garrison
+		var traffic := galaxy.traffic.forecast(star, destination, galaxy.day, galaxy.seed_text, galaxy.economy.shipments,
+			galaxy.politics.pirate_pressure(destination, star.owner))
 		if traffic.get("fate", "") == "en_route":
 			friendly_signals += 1
 			if traffic.get("attacked", false) and not traffic.get("paid", false):
@@ -2289,6 +2827,8 @@ func survey_system(destination: int) -> void:
 			hostile_signals += int(hunt.remaining)
 	var site := galaxy.expeditions.sites.find(destination)
 	var unknown_signals := 1 if site >= 0 and not galaxy.expeditions.results.has(site) else 0
+	if galaxy.derelict.present_in(destination):
+		unknown_signals += 1
 	var station: String = star.station
 	if galaxy.station_destroyed(destination):
 		station = ""
@@ -2316,7 +2856,7 @@ func _resolve_merchant_collisions() -> bool:
 		_resolve_wreck_contact(station_body, merchant.body)
 	for hostile in enemies:
 		_resolve_wreck_contact(hostile.body, merchant.body)
-	for ally in allies:
+	for ally in allies + station_guards:
 		_resolve_wreck_contact(ally.body, merchant.body)
 	return hit != null
 
@@ -2332,7 +2872,8 @@ func _enter_traffic() -> void:
 	if galaxy.station_destroyed(current_system):
 		return
 	merchant_state = galaxy.traffic.forecast(system_data(current_system), current_system, galaxy.day,
-		galaxy.seed_text, galaxy.economy.shipments)
+		galaxy.seed_text, galaxy.economy.shipments,
+		galaxy.politics.pirate_pressure(current_system, system_data(current_system).owner))
 	var escort := _local_contract(Galaxy.Contract.ESCORT)
 	if not escort.is_empty():
 		var transport_key: String = escort.get("transport", "")
@@ -2442,6 +2983,8 @@ func _advance_traffic(delta: float) -> void:
 	elif alongside or waiting_for_escort:
 		goal = merchant.position
 	merchant.obstacles = _wreck_colliders()
+	for guard in station_guards:
+		merchant.obstacles.append(guard.body)
 	if has_station():
 		merchant.obstacles.append(station_body)
 	merchant.advance(delta, goal, Vector2.ZERO, true)
@@ -2597,11 +3140,21 @@ func _enter_adventure_sector() -> void:
 
 
 func galaxy_hazard() -> Galaxy.Hazard:
+	if fleet_arena:
+		return fleet_environment as Galaxy.Hazard if fleet_environment < FLEET_ION_CLOUDS else Galaxy.Hazard.QUIET
 	return Galaxy.Hazard.QUIET if galaxy == null else system_data(current_system).get("hazard", Galaxy.Hazard.QUIET)
 
 
+func environment_origin() -> Vector2:
+	return fleet_environment_origin if fleet_arena else station_position()
+
+
+func has_local_ion_clouds() -> bool:
+	return fleet_environment == FLEET_ION_CLOUDS if fleet_arena else adventure != null and current_system == Adventure.ION
+
+
 func gravity_center() -> Vector2:
-	return station_position() + Vector2(-870, -410)
+	return environment_origin() if fleet_arena else station_position() + Vector2(-870, -410)
 
 
 func _apply_galaxy_hazards(delta: float) -> void:
@@ -2613,13 +3166,13 @@ func _apply_galaxy_hazards(delta: float) -> void:
 	if is_instance_valid(merchant):
 		ships.append(merchant)
 	if hazard == Galaxy.Hazard.ION:
-		if not docked and distance_to_station() > 300.0:
+		if not fleet_arena and not docked and distance_to_station() > 300.0:
 			deck.power.spend(minf(deck.power.energy, 11.0 * delta))
 		for hostile in ships:
-			if hostile.position.distance_to(station_position()) > 300.0:
+			if hostile.position.distance_to(environment_origin()) > 300.0:
 				hostile.deck.power.spend(minf(hostile.deck.power.energy, 11.0 * delta))
 	elif hazard == Galaxy.Hazard.GRAVITY:
-		if not body.fixed:
+		if not fleet_arena and not body.fixed:
 			body.velocity += _gravity_force(ship_position) * delta
 		for hostile in ships:
 			hostile.body.velocity += _gravity_force(hostile.position) * delta
@@ -2629,7 +3182,7 @@ func _apply_galaxy_hazards(delta: float) -> void:
 		_radiation_time += delta
 		if _radiation_time >= 1.0:
 			_radiation_time -= 1.0
-			if not docked:
+			if not fleet_arena and not docked:
 				_apply_radiation(deck, body)
 			for hostile in ships:
 				_apply_radiation(hostile.deck, hostile.body)
@@ -2650,9 +3203,9 @@ func _apply_radiation(interior: DeckSimulation, ship: Physics.Body) -> void:
 
 
 func _apply_ion_hazards(delta: float) -> void:
-	if adventure == null or current_system != Adventure.ION:
+	if not has_local_ion_clouds():
 		return
-	if not docked and _inside_ion(ship_position):
+	if not fleet_arena and not docked and _inside_ion(ship_position):
 		deck.power.spend(minf(deck.power.energy, 13.0 * delta))
 	for hostile in enemies:
 		if _inside_ion(hostile.position):
@@ -2733,7 +3286,7 @@ func hire_recruit(id: int) -> bool:
 
 func _inside_ion(point: Vector2) -> bool:
 	for cloud: Vector3 in ION_CLOUDS:
-		var center := station_position() + Vector2(cloud.x, cloud.y)
+		var center := environment_origin() + Vector2(cloud.x, cloud.y)
 		if point.distance_to(center) < cloud.z:
 			return true
 	return false

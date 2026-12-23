@@ -1,0 +1,199 @@
+{
+	"evaluated_genomes": 27,
+	"generations": 5,
+	"genes": [
+		"line",
+		"flank",
+		"standoff",
+		"screen",
+		"withdraw",
+		"focus",
+		"emp_breach",
+		"ram",
+		"board",
+		"swarm",
+		"relief",
+		"weak_targets",
+		"target_distance",
+		"formation_width",
+		"formation_depth",
+		"hazard_avoidance",
+		"ion_pressure",
+		"stellar_pressure"
+	],
+	"history": [
+		[
+			6,
+			4,
+			2
+		],
+		[
+			6,
+			4,
+			2
+		],
+		[
+			6,
+			4,
+			2
+		],
+		[
+			6,
+			4,
+			2
+		],
+		[
+			6,
+			4,
+			2
+		]
+	],
+	"population": 7,
+	"seed": 865942,
+	"training": {
+		"environments": [
+			{
+				"environment": "Спокойная система",
+				"record": [
+					2,
+					0,
+					0
+				]
+			},
+			{
+				"environment": "Плотный пояс астероидов",
+				"record": [
+					1,
+					1,
+					0
+				]
+			},
+			{
+				"environment": "Ионная буря",
+				"record": [
+					1,
+					1,
+					0
+				]
+			},
+			{
+				"environment": "Гравитационная аномалия",
+				"record": [
+					1,
+					1,
+					0
+				]
+			},
+			{
+				"environment": "Активная звезда",
+				"record": [
+					0,
+					0,
+					2
+				]
+			},
+			{
+				"environment": "Локальные ионные облака",
+				"record": [
+					1,
+					1,
+					0
+				]
+			}
+		],
+		"score": 8.03453588727622,
+		"three_fleets": [
+			0,
+			0,
+			0
+		],
+		"total": [
+			6,
+			4,
+			2
+		]
+	},
+	"validation": {
+		"environments": [
+			{
+				"environment": "Спокойная система",
+				"record": [
+					4,
+					9,
+					3
+				]
+			},
+			{
+				"environment": "Плотный пояс астероидов",
+				"record": [
+					5,
+					5,
+					6
+				]
+			},
+			{
+				"environment": "Ионная буря",
+				"record": [
+					0,
+					16,
+					0
+				]
+			},
+			{
+				"environment": "Гравитационная аномалия",
+				"record": [
+					2,
+					8,
+					6
+				]
+			},
+			{
+				"environment": "Активная звезда",
+				"record": [
+					3,
+					7,
+					6
+				]
+			},
+			{
+				"environment": "Локальные ионные облака",
+				"record": [
+					4,
+					7,
+					5
+				]
+			}
+		],
+		"score": 43.808750543178,
+		"three_fleets": [
+			2,
+			15,
+			7
+		],
+		"total": [
+			18,
+			52,
+			26
+		]
+	},
+	"weights": [
+		1.0,
+		2.0,
+		1.362,
+		1.713,
+		1.0,
+		1.767,
+		1.0,
+		1.0,
+		0.45,
+		1.0,
+		0.45,
+		1.0,
+		1.0,
+		1.0,
+		1.389,
+		0.0,
+		0.613,
+		0.0
+	]
+}

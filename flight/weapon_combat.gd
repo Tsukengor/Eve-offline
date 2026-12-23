@@ -49,6 +49,12 @@ class Target:
 			body.shield.absorb(damage)
 
 
+static func _same_side(shot: Projectile, target: Target) -> bool:
+	if shot.shooter != null and shot.shooter.fleet_side >= 0 and target.body.fleet_side >= 0:
+		return shot.shooter.fleet_side == target.body.fleet_side
+	return target.hostile == shot.hostile
+
+
 static func begin(shot: Projectile, profile: Profile, shooter: Physics.Body, mount: Vector2, angle: float,
 		hostile: bool, targets: Array[Target]) -> void:
 	shot.profile = profile
@@ -68,7 +74,7 @@ static func begin(shot: Projectile, profile: Profile, shooter: Physics.Body, mou
 			shot.velocity = Vector2.from_angle(angle) * profile.missile_speed
 			var best := INF
 			for target in targets:
-				if target.hostile == hostile or not target.can_lock() or (target.neutral and (not hostile or target.guarded)):
+				if _same_side(shot, target) or not target.can_lock() or (target.neutral and (not hostile or target.guarded)):
 					continue
 				var offset := target.body.position - shooter.position
 				var distance := offset.length_squared()
@@ -89,7 +95,11 @@ static func tick(shot: Projectile, delta: float, targets: Array[Target], station
 		return shot.blast_time > 0.0
 	match shot.profile.kind:
 		Profile.Kind.LASER:
-			return _laser(shot, delta, targets, station)
+			if shot.channel_time < 0.0:
+				return _laser(shot, delta, targets, station)
+			var step := minf(delta, shot.channel_time)
+			shot.channel_time -= step
+			return step > 0.0 and _laser(shot, step, targets, station) and shot.channel_time > 0.0
 		Profile.Kind.EMP:
 			_emp(shot, delta, targets)
 		Profile.Kind.RAIL:
@@ -149,7 +159,7 @@ static func _laser(shot: Projectile, delta: float, targets: Array[Target], stati
 	if station != null:
 		extent = _beam_extent(shot.position, forward, station.outline(), extent)
 	for target in targets:
-		if target.hostile != shot.hostile or target.neutral:
+		if not _same_side(shot, target) or target.neutral:
 			extent = _beam_extent(shot.position, forward, target.body.outline(), extent)
 			if target.has_field():
 				extent = maxf(extent, (target.body.position - shot.position).dot(forward) + target.body.shield_radius() + 1.0)
@@ -232,7 +242,7 @@ static func _emp(shot: Projectile, delta: float, targets: Array[Target]) -> void
 	shot.reach = minf(shot.profile.emp_range, previous + shot.profile.emp_speed * step)
 	var half_angle := deg_to_rad(shot.profile.emp_angle * 0.5)
 	for target in targets:
-		if (target.hostile == shot.hostile and not target.neutral) or target.disabled() or shot.affected.has(target.body):
+		if (_same_side(shot, target) and not target.neutral) or target.disabled() or shot.affected.has(target.body):
 			continue
 		var shielded := target.has_field() and shot.position.distance_squared_to(target.body.position) >= target.body.shield_radius() ** 2
 		var outline := _field_outline(target.body) if shielded else target.body.outline()
@@ -296,7 +306,7 @@ static func _rail(shot: Projectile, delta: float, targets: Array[Target], statio
 		finish = station_hit
 	var crossings: Array[Dictionary] = []
 	for target in targets:
-		if (target.hostile == shot.hostile and not target.neutral) or target.disabled():
+		if (_same_side(shot, target) and not target.neutral) or target.disabled():
 			continue
 		if target.has_field():
 			var contact: Variant = _field_entry(start, finish, target.body)
@@ -389,7 +399,7 @@ static func _trace(shot: Projectile, start: Vector2, finish: Vector2, targets: A
 				best = start.distance_squared_to(point)
 				result = {"point": point}
 	for target in targets:
-		if target.body == shot.shooter or target.disabled() or (not friendly and target.hostile == shot.hostile and not target.neutral):
+		if target.body == shot.shooter or target.disabled() or (not friendly and _same_side(shot, target) and not target.neutral):
 			continue
 		var shield: Variant = _field_entry(start, finish, target.body) if not friendly and target.has_field() else null
 		var point: Variant = shield if shield != null else Physics.segment_hit(start, finish, target.body.outline())

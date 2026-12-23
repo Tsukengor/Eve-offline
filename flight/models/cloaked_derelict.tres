@@ -1,0 +1,7 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://flight/ship_model.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+hull = PackedVector2Array(-12, -70, 5, -63, 26, -32, 51, 30, 12, 72, -3, 70, -32, 29, -33, 14)

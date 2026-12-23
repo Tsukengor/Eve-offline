@@ -40,6 +40,7 @@ const CREW_LIMIT := 6
 const SECURITY_SECONDS := 20.0
 const DOOR_FORCE_SECONDS := 5.0
 const HACK_RANGE := 575.0
+const ENGINEER := 1
 const RESCUER := 2
 const FIGHTER := 4
 const STANDARD_HEALTH := 100.0
@@ -844,19 +845,20 @@ func _replan_waiting_orders() -> void:
 func _replan(member: CrewMember) -> void:
 	# An admitted transit owns its entire crossing. Only change the route after it.
 	var start := member.landing if member.landing != INVALID_CELL else member.cell
-	var weighted: Array[Vector2i] = []
+	var weighted: Array[int] = []
 	for other in occupants():
-		if other != member and other.health > 0.0 and _grid.has_point(_id(other.cell)):
-			weighted.append(other.cell)
-			if other.landing != INVALID_CELL:
-				weighted.append(other.landing)
-	for tile in weighted:
-		_grid.set_point_weight_scale(_id(tile), TRAFFIC_WEIGHT)
+		if other == member or other.health <= 0.0:
+			continue
+		for tile: Vector2i in [other.cell, other.landing]:
+			var point := _id(tile)
+			if _bounds.has_point(tile) and _grid.has_point(point):
+				weighted.append(point)
+				_grid.set_point_weight_scale(point, TRAFFIC_WEIGHT)
 	_prepare_navigation(member)
 	var path := _path_to_order(member, start)
 	_grid.locked.clear()
-	for tile in weighted:
-		_grid.set_point_weight_scale(_id(tile), 1.0)
+	for point in weighted:
+		_grid.set_point_weight_scale(point, 1.0)
 
 	member.blocked = path.is_empty()
 	member.route.assign(path.slice(1))
@@ -1292,6 +1294,12 @@ func _advance_atmosphere(delta: float) -> bool:
 	if lost_crew:
 		_replan_waiting_orders()
 	return updated
+
+
+func lose_away_team(team: Array[CrewMember]) -> void:
+	for member in team:
+		if member in crew and member.health > 0.0:
+			_hurt_crew(member, member.health)
 
 
 func _hurt_crew(member: CrewMember, damage: float) -> bool:

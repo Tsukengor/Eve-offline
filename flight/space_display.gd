@@ -206,7 +206,7 @@ func _draw() -> void:
 	if map_open and voyage.galaxy != null:
 		title = "Галактика"
 	if voyage.in_arena:
-		title = "Полигон"
+		title = "Битва флотов" if voyage.fleet_arena else "Полигон"
 	_text(title, Vector2(17, 34), 25)
 	if map_open:
 		if voyage.galaxy == null:
@@ -361,19 +361,23 @@ func _draw_jump_range(center: Vector2) -> void:
 func _draw_territories(world: Voyage.Galaxy) -> void:
 	var view := PackedVector2Array([GALAXY_FIELD.position, Vector2(GALAXY_FIELD.end.x, GALAXY_FIELD.position.y),
 		GALAXY_FIELD.end, Vector2(GALAXY_FIELD.position.x, GALAXY_FIELD.end.y)])
-	for owner in world.territories:
+	for sector in world.territory_cells.size():
+		var owner: int = world.systems[sector].owner
+		if owner < 0:
+			continue
 		var projected := PackedVector2Array()
-		for point in world.territories[owner]:
-			projected.append(_map_projection(point))
-		if projected.size() < 3:
+		var bounds := Rect2()
+		for point in world.territory_cells[sector]:
+			var at := _map_projection(point)
+			bounds = Rect2(at, Vector2.ZERO) if projected.is_empty() else bounds.expand(at)
+			projected.append(at)
+		if projected.size() < 3 or not bounds.intersects(GALAXY_FIELD):
 			continue
 		var tint: Color = OWNER_TINTS[owner]
 		for piece in Geometry2D.intersect_polygons(projected, view):
 			if piece.size() < 3:
 				continue
-			draw_colored_polygon(piece, Color(tint, 0.22))
-			piece.append(piece[0])
-			draw_polyline(piece, Color(tint, 0.54), 1.2, true)
+			draw_colored_polygon(piece, Color(tint, 0.19))
 
 
 func _draw_galaxy() -> void:
@@ -410,6 +414,11 @@ func _draw_galaxy() -> void:
 		elif world.cost(current, index) > 0 and world.cost(current, index) <= voyage.fuel:
 			draw_circle(at, 5.0, Color(tint, 0.45), false, 1.0, true)
 		_draw_sprite(STARS[star.star], at, extent, tint.lightened(0.18))
+		if world.politics.campaigns.has(index):
+			draw_arc(at, 11.0, 0, TAU, 22, HOSTILE_SIGNAL, 1.8, true)
+		elif world.politics.pressure.has(index):
+			draw_arc(at, 11.0, -PI * 0.5, -PI * 0.5 + TAU *
+				float(world.politics.pressure[index].days) / Voyage.Galaxy.Politics.TRANSFER_DAYS, 20, AMBER, 1.8, true)
 		if index == _galaxy_hover and voyage.can_survey(index) and GALAXY_FIELD.grow(-16).has_point(at):
 			var progress := _survey_elapsed / SURVEY_SECONDS
 			draw_arc(at, 15.0, 0.0, TAU, 30, Color(LINE, 0.9), 2.0, true)
@@ -427,6 +436,19 @@ func _draw_galaxy_info() -> void:
 	var world := voyage.galaxy
 	var star := world.systems[index]
 	var lines := PackedStringArray([world.control_name(index)])
+	var control := world.politics.control(world, index)
+	lines.append("Контроль владельца · %.1f" % control.owner_power)
+	if control.rival >= 0:
+		lines.append("%s · %.1f" % [Voyage.Galaxy.EMPIRES[control.rival], control.rival_power])
+	var pressure: Dictionary = world.politics.pressure.get(index, {})
+	if not pressure.is_empty():
+		lines.append("До перехода · %d дн." % (Voyage.Galaxy.Politics.TRANSFER_DAYS - int(pressure.days)))
+	var campaign: Dictionary = world.politics.campaigns.get(index, {})
+	if not campaign.is_empty():
+		lines.append("Наступление · %d кораблей · день %d" % [campaign.ships, campaign.arrival])
+	var garrison := world.politics.garrison(world, index)
+	if garrison > 0:
+		lines.append("%s · гарнизон %d" % ["Столица" if star.capital else "Форт", garrison])
 	var cost := world.cost(voyage.current_system, index)
 	if index == voyage.current_system:
 		lines.append("Текущая система")
@@ -470,29 +492,24 @@ func _draw_galaxy_labels() -> void:
 	var world := voyage.galaxy
 	var occupied: Array[Rect2] = []
 	if _galaxy_zoom <= 0.9:
-		for owner in world.territories:
-			var polygon: PackedVector2Array = world.territories[owner]
-			var center := Vector2.ZERO
-			for point in polygon:
-				center += point
-			if not polygon.is_empty():
-				center = _map_projection(center / polygon.size())
-				var title: String = Voyage.Galaxy.EMPIRES[owner]
-				var width := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, _settings.text_size(13)).x
-				var tint: Color = OWNER_TINTS[owner]
-				for offset in [Vector2.ZERO, Vector2(0, -72), Vector2(0, 72), Vector2(-110, 0), Vector2(110, 0),
-						Vector2(-110, -72), Vector2(110, -72), Vector2(-110, 72), Vector2(110, 72)]:
-					var marker: Vector2 = center + offset
-					var bounds := Rect2(marker - Vector2(width * 0.5 + 6, 32), Vector2(width + 12, 72))
-					if not GALAXY_FIELD.encloses(bounds) or occupied.any(func(item: Rect2) -> bool: return item.intersects(bounds)):
-						continue
-					occupied.append(bounds)
-					if not offset.is_zero_approx() and GALAXY_FIELD.has_point(center):
-						draw_line(center, marker, Color(tint, 0.45), 1.0, true)
-					var source := Rect2(Vector2(owner % 4, floori(owner / 4.0)) * 72, Vector2.ONE * 72)
-					draw_texture_rect_region(EMPIRE_CRESTS, Rect2(marker - Vector2(24, 28), Vector2.ONE * 48), source, tint)
-					_centered(title, marker + Vector2(0, 34), 13, tint.lightened(0.25))
-					break
+		for owner in world.territorial_seats:
+			var center := _map_projection(world.territorial_seats[owner])
+			var title: String = Voyage.Galaxy.EMPIRES[owner]
+			var width := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, _settings.text_size(13)).x
+			var tint: Color = OWNER_TINTS[owner]
+			for offset in [Vector2.ZERO, Vector2(0, -72), Vector2(0, 72), Vector2(-110, 0), Vector2(110, 0),
+					Vector2(-110, -72), Vector2(110, -72), Vector2(-110, 72), Vector2(110, 72)]:
+				var marker: Vector2 = center + offset
+				var bounds := Rect2(marker - Vector2(width * 0.5 + 6, 32), Vector2(width + 12, 72))
+				if not GALAXY_FIELD.encloses(bounds) or occupied.any(func(item: Rect2) -> bool: return item.intersects(bounds)):
+					continue
+				occupied.append(bounds)
+				if not offset.is_zero_approx() and GALAXY_FIELD.has_point(center):
+					draw_line(center, marker, Color(tint, 0.45), 1.0, true)
+				var source := Rect2(Vector2(owner % 4, floori(owner / 4.0)) * 72, Vector2.ONE * 72)
+				draw_texture_rect_region(EMPIRE_CRESTS, Rect2(marker - Vector2(24, 28), Vector2.ONE * 48), source, tint)
+				_centered(title, marker + Vector2(0, 34), 13, tint.lightened(0.25))
+				break
 	elif _galaxy_zoom >= 2.3:
 		var priority := PackedInt32Array([voyage.current_system, selected])
 		for index in voyage.system_count():
