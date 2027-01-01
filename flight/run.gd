@@ -47,6 +47,7 @@ var _merchant_buy: Button
 var _merchant_sell: Button
 var _merchant_was_paused := false
 var _map_toolbar: HBoxContainer
+var _map_legend: MenuButton
 var _market_parent := false
 var _screen_history: Array[Mode] = []
 var _capture_select: OptionButton
@@ -296,6 +297,7 @@ func _refresh() -> void:
 	var show_search := galaxy_world != null and mode == Mode.MAP and voyage.battle_result.is_empty() \
 		and not _galaxy_station.visible and not _computer_panel.visible and not _pause_overlay.visible
 	_map_search.visible = show_search
+	_map_legend.visible = show_search
 	if not show_search:
 		_map_search.release_focus()
 		_map_search_results.hide()
@@ -490,11 +492,32 @@ func _build_run_overlays() -> void:
 		var control := _button(item[0], Vector2.ZERO, Vector2(80, 36), item[1])
 		control.custom_minimum_size = Vector2(80, 36)
 		control.reparent(_map_toolbar, false)
+	_map_legend = MenuButton.new()
+	_map_legend.text = "Легенда"
+	_map_legend.flat = false
+	_map_legend.custom_minimum_size = Vector2(106, 36)
+	_map_toolbar.add_child(_map_legend)
+	var layers := _map_legend.get_popup()
+	layers.hide_on_checkable_item_selection = false
+	for layer: String in SpaceDisplay.MAP_LAYERS:
+		layers.add_check_item(SpaceDisplay.MAP_LAYERS[layer])
+		var item := layers.item_count - 1
+		layers.set_item_metadata(item, layer)
+		layers.set_item_checked(item, space.map_layer_visible(layer))
+		if SpaceDisplay.STATION_COLORS.has(layer):
+			var swatch := GradientTexture2D.new()
+			swatch.width = 12
+			swatch.height = 12
+			swatch.gradient = Gradient.new()
+			var tint: Color = SpaceDisplay.STATION_COLORS[layer]
+			swatch.gradient.colors = PackedColorArray([tint, tint])
+			layers.set_item_icon(item, swatch)
+	layers.index_pressed.connect(_toggle_map_layer)
 	_map_toolbar.hide()
 	_map_search = LineEdit.new()
 	_map_search.position = Vector2(181, 8)
 	_map_search.size = Vector2(300, 34)
-	_map_search.placeholder_text = "Поиск системы по названию"
+	_map_search.placeholder_text = "Система или станция"
 	_map_search.clear_button_enabled = true
 	_map_search.text_changed.connect(_search_systems)
 	_map_search.text_submitted.connect(func(_query: String) -> void: _choose_search_result(0))
@@ -503,7 +526,7 @@ func _build_run_overlays() -> void:
 	add_child(_map_search)
 	_map_search_results = ItemList.new()
 	_map_search_results.position = Vector2(181, 43)
-	_map_search_results.size = Vector2(300, 40)
+	_map_search_results.size = Vector2(420, 40)
 	_map_search_results.z_index = 9
 	_map_search_results.item_clicked.connect(func(index: int, _at: Vector2, button: int) -> void:
 		if button == MOUSE_BUTTON_LEFT:
@@ -886,29 +909,54 @@ func _overlay_style() -> StyleBoxFlat:
 
 func _search_systems(query: String) -> void:
 	_map_search_results.clear()
-	var prefix := query.strip_edges().to_lower()
-	if prefix.is_empty() or voyage.galaxy == null:
+	var term := query.strip_edges().to_lower()
+	if term.is_empty() or voyage.galaxy == null:
 		_map_search_results.hide()
 		return
-	var matches: Array[int] = []
+	var matches: Array[Dictionary] = []
 	for index in voyage.system_count():
-		var name: String = voyage.system_data(index).name
-		if prefix in name.to_lower():
-			matches.append(index)
-	matches.sort_custom(func(a: int, b: int) -> bool:
-		var first: String = voyage.system_data(a).name
-		var second: String = voyage.system_data(b).name
-		var a_prefix := first.to_lower().begins_with(prefix)
-		var b_prefix := second.to_lower().begins_with(prefix)
-		return a_prefix if a_prefix != b_prefix else first.naturalnocasecmp_to(second) < 0)
-	for index in matches:
-		_map_search_results.add_item(voyage.system_data(index).name)
-		_map_search_results.set_item_metadata(_map_search_results.item_count - 1, index)
+		var star := voyage.system_data(index)
+		var system_name: String = star.name
+		var station_name: String = "" if voyage.galaxy.station_destroyed(index) else star.station
+		var by_system := _search_rank(system_name.to_lower(), term)
+		var by_station := _search_rank(station_name.to_lower(), term)
+		var rank := mini(by_system, by_station)
+		if rank < 3:
+			var label := system_name
+			if not station_name.is_empty():
+				label = "%s · %s" % [station_name, system_name] if by_station < by_system else "%s · %s" % [system_name, station_name]
+			matches.append({"sector": index, "rank": rank, "label": label})
+	matches.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a.rank != b.rank:
+			return a.rank < b.rank
+		var order := String(a.label).naturalnocasecmp_to(b.label)
+		return a.sector < b.sector if order == 0 else order < 0)
+	for result in matches:
+		_map_search_results.add_item(result.label)
+		_map_search_results.set_item_metadata(_map_search_results.item_count - 1, result.sector)
 	if matches.is_empty():
-		_map_search_results.add_item("Системы не найдены")
+		_map_search_results.add_item("Системы и станции не найдены")
 		_map_search_results.set_item_disabled(0, true)
 	_map_search_results.size.y = minf(_map_search_results.item_count * 27.0 + 10.0, 205.0)
 	_map_search_results.show()
+
+
+func _search_rank(name: String, term: String) -> int:
+	if name == term:
+		return 0
+	if name.begins_with(term):
+		return 1
+	return 2 if term in name else 3
+
+
+func _toggle_map_layer(item: int) -> void:
+	var layers := _map_legend.get_popup()
+	var layer: String = layers.get_item_metadata(item)
+	var enabled := not space.map_layer_visible(layer)
+	_bindings.map_layers[layer] = enabled
+	layers.set_item_checked(item, enabled)
+	_bindings.save_settings()
+	space.queue_redraw()
 
 
 func _choose_search_result(index: int) -> void:

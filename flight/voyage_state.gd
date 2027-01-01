@@ -2768,7 +2768,7 @@ func remove_derelict_weapon(operator: DeckSimulation.CrewMember) -> String:
 		notice = Galaxy.CloakedDerelict.SECURED
 		if galaxy.derelict.lab >= 0:
 			var lab := system_data(galaxy.derelict.lab)
-			notice += " Лаборатория: %s · %s." % [lab.name, lab.station]
+			notice += " Подойдёт любая государственная лаборатория. Ближайшая: %s · %s." % [lab.name, lab.station]
 	else:
 		deck.lose_away_team(away_team)
 		galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DETONATED
@@ -2815,6 +2815,11 @@ func derelict_lab_action() -> Dictionary:
 		return {}
 	var accessible := quest.lab < 0 or current_system == galaxy.quest_lab()
 	if not accessible:
+		if quest.stage in [stages.DIAGNOSIS, stages.OFFER, stages.MATERIALS, stages.REPAIR, stages.READY]:
+			var assigned := galaxy.quest_lab()
+			if assigned >= 0:
+				var lab := system_data(assigned)
+				return {"text": "Заказ ведёт лаборатория на станции «%s» в системе %s." % [lab.station, lab.name], "action": ""}
 		return {}
 	match quest.stage:
 		stages.DIAGNOSIS:

@@ -61,6 +61,24 @@ func generate(systems: Array[Dictionary], seed_text: String) -> void:
 	labs.append(0)
 	if not stations.is_empty():
 		labs.append(stations[mini(4, stations.size() - 1)])
+	_add_state_labs(systems)
+
+
+func _add_state_labs(systems: Array[Dictionary]) -> void:
+	var represented := {}
+	for index in labs:
+		if index >= 0 and index < systems.size():
+			represented[systems[index].owner] = true
+	var candidates := {}
+	for index in _rank_systems(systems, false):
+		var star := systems[index]
+		var owner: int = star.owner
+		if owner < 0 or represented.has(owner):
+			continue
+		if not candidates.has(owner) or (systems[candidates[owner]].capital and not star.capital):
+			candidates[owner] = index
+	for index in candidates.values():
+		labs.append(index)
 
 
 func _rank_systems(systems: Array[Dictionary], empty: bool) -> Array[int]:
@@ -149,3 +167,4 @@ func restore(saved: Dictionary, systems: Array[Dictionary], seed_text: String) -
 	if saved.get("restored", false):
 		flags["relic_armory"] = true
 	_fill_sites(systems, seed_text)
+	_add_state_labs(systems)

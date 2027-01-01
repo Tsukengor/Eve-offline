@@ -346,7 +346,14 @@ func _present_journal(world: Galaxy) -> void:
 	if derelict.stage != Galaxy.CloakedDerelict.Stage.UNKNOWN and (not derelict.finished() or _quest_history.button_pressed):
 		entries.append("%s · %s\n%s" % [Galaxy.CloakedDerelict.TITLE, _voyage.system_data(derelict.system).name, derelict.summary()])
 		var lab := world.quest_lab()
-		if derelict.stage in [Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON, Galaxy.CloakedDerelict.Stage.DIAGNOSIS, Galaxy.CloakedDerelict.Stage.OFFER,
+		if derelict.stage == Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON:
+			var destinations := PackedStringArray()
+			for sector in world.quest_labs():
+				var star := world.systems[sector]
+				destinations.append("%s · %s" % [star.name, star.station])
+			if not destinations.is_empty():
+				entries.append("Выберите любую государственную лабораторию:\n" + "\n".join(destinations))
+		elif derelict.stage in [Galaxy.CloakedDerelict.Stage.DIAGNOSIS, Galaxy.CloakedDerelict.Stage.OFFER,
 				Galaxy.CloakedDerelict.Stage.MATERIALS, Galaxy.CloakedDerelict.Stage.REPAIR, Galaxy.CloakedDerelict.Stage.READY] and lab >= 0:
 			entries.append("Лаборатория · %s · %s" % [world.systems[lab].name, world.systems[lab].station])
 		if derelict.supply_sector >= 0:

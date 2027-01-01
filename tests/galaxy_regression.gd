@@ -184,11 +184,28 @@ func _test_research_services() -> void:
 	voyage.current_system = 0
 	voyage._moor_at_checkpoint()
 	_check(not voyage.can_deliver_derelict_weapon(), "The independent starting lab declines to diagnose")
-	voyage.current_system = lab
+	var other_lab := -1
+	for sector in world.quest_labs():
+		if sector != lab:
+			other_lab = sector
+			break
+	_check(other_lab >= 0, "The galaxy offers a meaningful choice of research stations")
+	if other_lab < 0:
+		run.free()
+		return
+	voyage.current_system = other_lab
 	voyage._moor_at_checkpoint()
+	_check(voyage.can_deliver_derelict_weapon(), "An alternative lab accepts the weapon before diagnosis")
 	voyage.deliver_derelict_weapon()
+	var original_lab := lab
+	lab = other_lab
 	_check(world.derelict.lab == lab, "Diagnosis begins at the selected state lab")
 	world.advance_day(lab)
+	voyage.current_system = original_lab
+	voyage._moor_at_checkpoint()
+	_check(voyage.derelict_lab_action().get("action") == "", "The other lab directs the player back to the station handling diagnosis")
+	voyage.current_system = lab
+	voyage._moor_at_checkpoint()
 	world.credits = 500
 	var offer := voyage.derelict_lab_action()
 	_check(offer.action == "pay" and offer.text.contains("передадите результаты"), "The offer warns about sharing research before payment")
@@ -379,6 +396,23 @@ func _test_session() -> void:
 			break
 	_check(game.space.selected == 35 and game.space._galaxy_point(35).is_equal_approx(field_center),
 		"Case-insensitive map search selects and centers the requested system")
+	var station: String = world.systems[0].station
+	game._search_systems(station.to_upper())
+	_check(game._map_search_results.get_item_metadata(0) == 0
+		and game._map_search_results.get_item_text(0).contains(world.systems[0].name),
+		"Station search gives the station and system names together")
+	game._choose_search_result(0)
+	_check(game.space.selected == 0 and game.space._galaxy_point(0).is_equal_approx(field_center),
+		"A station match selects and centers its system")
+	var legend := game._map_legend.get_popup()
+	var layer: String = legend.get_item_metadata(0)
+	var initial := game.space.map_layer_visible(layer)
+	game._toggle_map_layer(0)
+	_check(legend.is_item_checked(0) != initial and game.space.map_layer_visible(layer) != initial,
+		"The legend toggles its map layer independently")
+	game._toggle_map_layer(0)
+	_check("neutral" in game.space.station_markers(world, 0, world.quest_labs()),
+		"Independent stations have a separate marker")
 	game.space.reset_map_zoom()
 	game._navigate(Run.Mode.FLIGHT)
 	game._open_journal()
@@ -586,7 +620,7 @@ func _test_session() -> void:
 func _test_expeditions(voyage: Voyage) -> void:
 	var world := voyage.galaxy
 	var story := world.expeditions
-	_check(story.sites.size() == 6 and story.index_of("device") == -1 and story.labs.size() == 2,
+	_check(story.sites.size() == 6 and story.index_of("device") == -1 and story.labs.size() >= 2,
 		"The retired expedition is absent and the scientists remain available")
 	var choices := [1, 0, 1]
 	for site in choices.size():

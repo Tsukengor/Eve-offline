@@ -29,6 +29,18 @@ const AMBER := Color("#f7bf79")
 const HOSTILE_SIGNAL := Color("#ff8c85")
 const FRIENDLY_SIGNAL := Color("#86e5a0")
 const SURVEY_SECONDS := 0.9
+const MAP_LAYERS := {
+	"empires": "Державы и границы",
+	"capital": "Столицы",
+	"fort": "Форты",
+	"trade": "Торговые станции",
+	"lab": "Лаборатории",
+	"neutral": "Нейтральные станции",
+}
+const STATION_COLORS := {
+	"capital": Color("#ffd389"), "fort": Color("#f88e83"), "trade": Color("#78ead0"),
+	"lab": Color("#93caff"), "neutral": Color("#e3edf6"),
+}
 
 @onready var flight_view: Control = $FlightViewport
 @onready var flight_field: Node2D = $FlightViewport/FlightField
@@ -378,12 +390,27 @@ func _draw_territories(world: Voyage.Galaxy) -> void:
 		for piece in Geometry2D.intersect_polygons(projected, view):
 			if piece.size() < 3:
 				continue
-			draw_colored_polygon(piece, Color(tint, 0.19))
+			draw_colored_polygon(piece, Color(tint, 0.15))
+	for edge in world.territory_edges:
+		var first: int = world.systems[edge.sector].owner
+		var neighbor: int = edge.neighbor
+		var second: int = world.systems[neighbor].owner if neighbor >= 0 else -1
+		if first == second:
+			continue
+		var tint: Color = OWNER_TINTS[maxi(first, second)]
+		if mini(first, second) >= 0:
+			tint = tint.lerp(OWNER_TINTS[mini(first, second)], 0.5)
+		var line := clip_map_segment(_map_projection(edge.start), _map_projection(edge.finish))
+		if not line.is_empty():
+			draw_line(line[0], line[1], Color(tint, 0.63), 1.35, true)
 
 
 func _draw_galaxy() -> void:
 	var world := voyage.galaxy
-	_draw_territories(world)
+	var empires := map_layer_visible("empires")
+	if empires:
+		_draw_territories(world)
+	var labs := world.quest_labs()
 	var current := voyage.current_system
 	_draw_jump_range(_galaxy_point(current))
 	var shipment: Dictionary = voyage.merchant_state.get("shipment", {})
@@ -404,7 +431,7 @@ func _draw_galaxy() -> void:
 			continue
 		var star := world.systems[index]
 		var owner: int = star.owner
-		var tint: Color = OWNER_TINTS[owner % OWNER_TINTS.size()] if owner >= 0 else TEXT
+		var tint: Color = OWNER_TINTS[owner] if empires and owner >= 0 else TEXT
 		if star.get("hazard", 0) == Voyage.Galaxy.Hazard.ION and GALAXY_FIELD.grow(-18.0).has_point(at):
 			_draw_sprite(ION_CLOUD, at, 35.0 if _galaxy_zoom >= 1.0 else 20.0, Color(0.66, 0.83, 1.0, 0.85))
 		var active := index == current or index == selected
@@ -415,6 +442,11 @@ func _draw_galaxy() -> void:
 		elif world.cost(current, index) > 0 and voyage.can_afford_fuel(world.cost(current, index)):
 			draw_circle(at, 5.0, Color(tint, 0.45), false, 1.0, true)
 		_draw_sprite(STARS[star.star], at, extent, tint.lightened(0.18))
+		var offset := Vector2(8, -8)
+		for marker in station_markers(world, index, labs):
+			if map_layer_visible(marker) and GALAXY_FIELD.grow(-6).has_point(at + offset):
+				_draw_station_marker(marker, at + offset)
+				offset.x += 12.0
 		if world.politics.campaigns.has(index):
 			draw_arc(at, 11.0, 0, TAU, 22, HOSTILE_SIGNAL, 1.8, true)
 		elif world.politics.pressure.has(index):
@@ -426,9 +458,53 @@ func _draw_galaxy() -> void:
 			draw_arc(at, 15.0, -PI * 0.5, -PI * 0.5 + TAU * progress, 30, ACCENT, 2.2, true)
 
 
+func map_layer_visible(layer: String) -> bool:
+	return _settings.map_layers.get(layer, true)
+
+
+func station_markers(world: Voyage.Galaxy, index: int, labs: PackedInt32Array) -> PackedStringArray:
+	var star := world.systems[index]
+	if star.station.is_empty() or world.station_destroyed(index):
+		return PackedStringArray()
+	var kind := "trade"
+	if star.owner < 0:
+		kind = "neutral"
+	elif star.capital:
+		kind = "capital"
+	elif star.tier == Voyage.Defense.Class.FORTRESS:
+		kind = "fort"
+	var markers := PackedStringArray([kind])
+	if star.owner >= 0 and index in labs:
+		markers.append("lab")
+	return markers
+
+
+func _draw_station_marker(marker: String, at: Vector2) -> void:
+	var tint: Color = STATION_COLORS[marker]
+	if marker != "neutral":
+		draw_circle(at, 6.0, Color("#0c1928"))
+	match marker:
+		"capital":
+			draw_colored_polygon(PackedVector2Array([at + Vector2(0, -5), at + Vector2(1.6, -1.6),
+				at + Vector2(5, 0), at + Vector2(1.6, 1.6), at + Vector2(0, 5), at + Vector2(-1.6, 1.6),
+				at + Vector2(-5, 0), at + Vector2(-1.6, -1.6)]), tint)
+		"fort":
+			draw_rect(Rect2(at - Vector2(4, 4), Vector2(8, 8)), tint, false, 1.25)
+			draw_rect(Rect2(at - Vector2(1, 1), Vector2(2, 3)), tint)
+		"trade":
+			draw_line(at + Vector2(-4, -2), at + Vector2(3, -2), tint, 1.5)
+			draw_line(at + Vector2(-3, 2), at + Vector2(4, 2), tint, 1.5)
+		"lab":
+			draw_colored_polygon(PackedVector2Array([at + Vector2(-1.5, -4.5), at + Vector2(1.5, -4.5),
+				at + Vector2(1.5, -1), at + Vector2(4, 3.5), at + Vector2(-4, 3.5), at + Vector2(-1.5, -1)]), tint)
+		"neutral":
+			draw_colored_polygon(PackedVector2Array([at + Vector2(0, -3), at + Vector2(3, 0),
+				at + Vector2(0, 3), at + Vector2(-3, 0)]), tint)
+
+
 func _draw_galaxy_info() -> void:
 	_text("Топливо %s · день %d" % [voyage.fuel_status(), voyage.galaxy.day], Vector2(21, 635), 15)
-	_text("Два пальца / перетаскивание — обзор   ·   Щипок / Ctrl + прокрутка — масштаб",
+	_text("Перетаскивание — обзор   ·   Ctrl + колесо — масштаб",
 		Vector2(21, 655), 14, TEXT)
 	_draw_galaxy_labels()
 	if _galaxy_hover < 0:
@@ -437,6 +513,14 @@ func _draw_galaxy_info() -> void:
 	var world := voyage.galaxy
 	var star := world.systems[index]
 	var lines := PackedStringArray([world.control_name(index)])
+	var markers := station_markers(world, index, world.quest_labs())
+	if not markers.is_empty():
+		var type_names := {"capital": "Столица", "fort": "Форт", "trade": "Торговая станция", "neutral": "Независимая станция"}
+		var kind: String = type_names[markers[0]]
+		if "lab" in markers or ("neutral" in markers and index in world.expeditions.labs):
+			kind += " · Лаборатория"
+		lines.append(star.station)
+		lines.append(kind)
 	var control := world.politics.control(world, index)
 	lines.append("Контроль владельца · %.1f" % control.owner_power)
 	if control.rival >= 0:
@@ -449,7 +533,7 @@ func _draw_galaxy_info() -> void:
 		lines.append("Наступление · %d кораблей · день %d" % [campaign.ships, campaign.arrival])
 	var garrison := world.politics.garrison(world, index)
 	if garrison > 0:
-		lines.append("%s · гарнизон %d" % ["Столица" if star.capital else "Форт", garrison])
+		lines.append("Гарнизон · %d" % garrison)
 	var cost := world.cost(voyage.current_system, index)
 	if index == voyage.current_system:
 		lines.append("Текущая система")
@@ -469,7 +553,7 @@ func _draw_galaxy_info() -> void:
 			"Неопознанные сигнатуры · %d" % observation.unknown,
 		])
 		colors.append_array([HOSTILE_SIGNAL, FRIENDLY_SIGNAL, AMBER])
-		if not observation.station.is_empty():
+		if markers.is_empty() and not observation.station.is_empty():
 			chart.append("База «%s»" % observation.station)
 			colors.append(TEXT)
 		chart.append_array(lines)
@@ -493,24 +577,26 @@ func _draw_galaxy_info() -> void:
 func _draw_galaxy_labels() -> void:
 	var world := voyage.galaxy
 	var occupied: Array[Rect2] = []
-	if _galaxy_zoom <= 0.9:
+	if _galaxy_zoom <= 1.65 and map_layer_visible("empires"):
 		for owner in world.territorial_seats:
 			var center := _map_projection(world.territorial_seats[owner])
 			var title: String = Voyage.Galaxy.EMPIRES[owner]
 			var width := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, _settings.text_size(13)).x
 			var tint: Color = OWNER_TINTS[owner]
-			for offset in [Vector2.ZERO, Vector2(0, -72), Vector2(0, 72), Vector2(-110, 0), Vector2(110, 0),
-					Vector2(-110, -72), Vector2(110, -72), Vector2(-110, 72), Vector2(110, 72)]:
+			for offset in [Vector2(0, -26), Vector2(0, 25), Vector2(0, -46), Vector2(0, 47),
+					Vector2(-72, -21), Vector2(72, -21), Vector2(-72, 23), Vector2(72, 23)]:
 				var marker: Vector2 = center + offset
-				var bounds := Rect2(marker - Vector2(width * 0.5 + 6, 32), Vector2(width + 12, 72))
+				var bounds := Rect2(marker - Vector2((width + 34) * 0.5, 11), Vector2(width + 34, 22))
 				if not GALAXY_FIELD.encloses(bounds) or occupied.any(func(item: Rect2) -> bool: return item.intersects(bounds)):
 					continue
 				occupied.append(bounds)
-				if not offset.is_zero_approx() and GALAXY_FIELD.has_point(center):
-					draw_line(center, marker, Color(tint, 0.45), 1.0, true)
+				if GALAXY_FIELD.has_point(center):
+					draw_line(center, marker, Color(tint, 0.55), 1.0, true)
+				draw_rect(bounds, Color(0.05, 0.10, 0.16, 0.95))
+				draw_rect(bounds, Color(tint, 0.52), false, 1.0)
 				var source := Rect2(Vector2(owner % 4, floori(owner / 4.0)) * 72, Vector2.ONE * 72)
-				draw_texture_rect_region(EMPIRE_CRESTS, Rect2(marker - Vector2(24, 28), Vector2.ONE * 48), source, tint)
-				_centered(title, marker + Vector2(0, 34), 13, tint.lightened(0.25))
+				draw_texture_rect_region(EMPIRE_CRESTS, Rect2(bounds.position + Vector2(3, 1), Vector2.ONE * 20), source, tint.lightened(0.25))
+				_text(title, bounds.position + Vector2(26, 16), 13, tint.lightened(0.30))
 				break
 	elif _galaxy_zoom >= 2.3:
 		var priority := PackedInt32Array([voyage.current_system, selected])
@@ -523,7 +609,7 @@ func _draw_galaxy_labels() -> void:
 			var at := _galaxy_point(index)
 			var title: String = world.systems[index].name
 			var width := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, _settings.text_size(13)).x
-			var bounds := Rect2(at + Vector2(8, -9), Vector2(width + 8, 18))
+			var bounds := Rect2(at + Vector2(8, 3), Vector2(width + 8, 18))
 			if not GALAXY_FIELD.encloses(bounds) or occupied.any(func(item: Rect2) -> bool: return item.intersects(bounds)):
 				continue
 			occupied.append(bounds)

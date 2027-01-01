@@ -24,6 +24,7 @@ const BUSES := {"Master": "Общая громкость", "Music": "Музык�
 var text_scale := 1.0
 var bindings := DEFAULTS.duplicate()
 var volumes := {"Master": 1.0, "Music": 0.75, "Weapons": 1.0, "Alerts": 1.0, "Interior": 1.0}
+var map_layers := {}
 
 
 func _ready() -> void:
@@ -40,6 +41,11 @@ func load_settings(path := FILE) -> void:
 	bindings = DEFAULTS.duplicate()
 	var config := ConfigFile.new()
 	config.load(path)
+	map_layers.clear()
+	for layer in config.get_section_keys("map_legend") if config.has_section("map_legend") else PackedStringArray():
+		var visible: Variant = config.get_value("map_legend", layer)
+		if visible is bool:
+			map_layers[layer] = visible
 	set_text_scale(float(config.get_value("display", "text_scale", 1.0)))
 	var candidate := DEFAULTS.duplicate()
 	for action in candidate:
@@ -75,6 +81,8 @@ func save_settings(path := FILE) -> Error:
 		config.set_value("keyboard", action, bindings[action])
 	for bus in volumes:
 		config.set_value("audio", bus, volumes[bus])
+	for layer in map_layers:
+		config.set_value("map_legend", layer, map_layers[layer])
 	config.set_value("display", "text_scale", text_scale)
 	return config.save(path)
 

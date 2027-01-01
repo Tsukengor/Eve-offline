@@ -54,6 +54,7 @@ var elapsed := 0.0
 var map_extent := Vector2.ONE
 var territorial_seats: Dictionary[int, Vector2] = {}
 var territory_cells: Array[PackedVector2Array] = []
+var territory_edges: Array[Dictionary] = []
 var crew_hires: Dictionary[int, Array] = {}
 var refits := {"thrusters": 0, "reactor": 0, "shield": 0}
 var weapon_stock: Array[int] = [0]
@@ -271,6 +272,7 @@ func _rebuild_territorial_seats() -> void:
 
 func _rebuild_territory_cells() -> void:
 	territory_cells.clear()
+	territory_edges.clear()
 	var extent := map_extent * 1.14 + Vector2.ONE
 	var outline := PackedVector2Array([-extent, Vector2(extent.x, -extent.y), extent, Vector2(-extent.x, extent.y)])
 	for star in systems:
@@ -281,6 +283,27 @@ func _rebuild_territory_cells() -> void:
 			if not delta.is_zero_approx():
 				cell = _clip_territory(cell, point + delta * 0.5, delta)
 		territory_cells.append(cell)
+	for sector in territory_cells.size():
+		var cell := territory_cells[sector]
+		var site: Vector2 = systems[sector].map
+		for index in cell.size():
+			var start := cell[index]
+			var finish := cell[(index + 1) % cell.size()]
+			if start.is_equal_approx(finish):
+				continue
+			var middle := (start + finish) * 0.5
+			var distance := middle.distance_squared_to(site)
+			var error := maxf(0.00001, distance * 0.00002)
+			var neighbor := -1
+			for other in systems.size():
+				if other == sector:
+					continue
+				var separation := absf(middle.distance_squared_to(systems[other].map) - distance)
+				if separation < error:
+					error = separation
+					neighbor = other
+			if neighbor < 0 or sector < neighbor:
+				territory_edges.append({"start": start, "finish": finish, "sector": sector, "neighbor": neighbor})
 
 
 func _clip_territory(polygon: PackedVector2Array, middle: Vector2, normal: Vector2) -> PackedVector2Array:
