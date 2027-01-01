@@ -1,7 +1,8 @@
 extends RefCounted
 
-enum Site { QUARANTINE, ARCHIVE, VOICE, DEVICE }
 const CATALOG := "res://flight/content/expeditions.json"
+# Slots written by saves from before expeditions were stored by ID.
+const LEGACY_ORDER := ["quarantine", "archive", "voice", "device", "reserve", "outpost_signal", "observatory"]
 
 static var _catalog: Array = []
 static var _sprites: Dictionary[String, Texture2D] = {}
@@ -9,7 +10,6 @@ var sites := PackedInt32Array()
 var labs := PackedInt32Array()
 var discovered := PackedInt32Array()
 var results: Dictionary[int, int] = {}
-var consultants := PackedInt32Array()
 var flags := {}
 var research: Dictionary[String, String] = {}
 var restored: bool:
@@ -54,7 +54,6 @@ func generate(systems: Array[Dictionary], seed_text: String) -> void:
 	labs.clear()
 	discovered.clear()
 	results.clear()
-	consultants.clear()
 	flags.clear()
 	research.clear()
 	_fill_sites(systems, seed_text)
@@ -82,7 +81,9 @@ func _fill_sites(systems: Array[Dictionary], seed_text: String) -> void:
 	for index in _catalog.size():
 		if sites[index] > 0:
 			continue
-		var preferred := index * 2 + posmod(hash([seed_text, index, "expedition"]), 2)
+		var legacy_index := LEGACY_ORDER.find(_catalog[index].id)
+		var slot := legacy_index if legacy_index >= 0 else index
+		var preferred := slot * 2 + posmod(hash([seed_text, slot, "expedition"]), 2)
 		if preferred < candidates.size() and candidates[preferred] not in sites:
 			sites[index] = candidates[preferred]
 		else:
@@ -101,11 +102,6 @@ func discover(system: int) -> void:
 
 func completed(id: String) -> bool:
 	return results.has(index_of(id))
-
-
-func can_assemble() -> bool:
-	return completed("device") and completed("quarantine") and completed("archive") \
-		and completed("voice") and consultants.size() == labs.size() and labs.size() == 2
 
 
 func choice_available(site: int, option: Dictionary) -> bool:
@@ -128,7 +124,7 @@ func checkpoint() -> Dictionary:
 		if index in discovered:
 			known.append(id)
 	return {"placement": placement, "progress": progress, "known": known,
-		"labs": labs, "consultants": consultants, "flags": flags, "research": research}
+		"labs": labs, "flags": flags, "research": research}
 
 
 func restore(saved: Dictionary, systems: Array[Dictionary], seed_text: String) -> void:
@@ -138,16 +134,17 @@ func restore(saved: Dictionary, systems: Array[Dictionary], seed_text: String) -
 	flags = saved.get("flags", {}).duplicate()
 	research.assign(saved.get("research", {}))
 	labs = saved.labs
-	consultants = saved.consultants
 	var legacy_sites: PackedInt32Array = saved.get("sites", PackedInt32Array())
 	var legacy_results: Dictionary = saved.get("results", {})
 	for index in _catalog.size():
 		var id: String = _catalog[index].id
-		sites.append(saved.get("placement", {}).get(id, legacy_sites[index] if index < legacy_sites.size() else -1))
-		var result: int = saved.get("progress", {}).get(id, legacy_results.get(index, -1))
+		var slot := LEGACY_ORDER.find(id)
+		var legacy_position := legacy_sites[slot] if slot >= 0 and slot < legacy_sites.size() else -1
+		sites.append(saved.get("placement", {}).get(id, legacy_position))
+		var result: int = saved.get("progress", {}).get(id, legacy_results.get(slot, -1))
 		if result >= 0 and result < _catalog[index].choices.size():
 			results[index] = result
-		if id in saved.get("known", []) or index in saved.get("discovered", PackedInt32Array()):
+		if id in saved.get("known", []) or slot in saved.get("discovered", PackedInt32Array()):
 			discovered.append(index)
 	if saved.get("restored", false):
 		flags["relic_armory"] = true

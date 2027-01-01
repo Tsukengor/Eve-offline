@@ -2896,8 +2896,6 @@ func expedition_choice_blocker(site: int, choice: int) -> String:
 	for prerequisite: String in requirements.get("completed", []):
 		if not story.completed(prerequisite):
 			return "Сначала завершите «%s»." % story.title(story.index_of(prerequisite))
-	if story.consultants.size() < int(requirements.get("consultations", 0)):
-		return "Нужны дополнительные консультации учёных."
 	return ""
 
 
@@ -2933,18 +2931,6 @@ func resolve_expedition(site: int, choice: int) -> void:
 	notice = option.outcome
 	_spawn_galaxy_pirates(int(effects.get("pirates", 0)), expedition_position())
 	changed.emit()
-
-
-func can_consult_scientist() -> bool:
-	return station_access() and galaxy.expeditions.results.has(Galaxy.Expeditions.Site.DEVICE) 		and current_system in galaxy.expeditions.labs and current_system not in galaxy.expeditions.consultants
-
-
-func consult_scientist() -> void:
-	if not can_consult_scientist():
-		return
-	galaxy.expeditions.consultants.append(current_system)
-	notice = "Получена консультация по восстановлению прибора."
-	_save_galaxy_purchase()
 
 
 func can_survey(destination: int) -> bool:

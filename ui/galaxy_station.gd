@@ -5,7 +5,6 @@ signal service_requested(service: int)
 signal delivery_turned_in
 signal delivery_cancelled
 signal expedition_resolved(site: int, choice: int)
-signal scientist_consulted
 signal fleet_hired(option: int)
 signal market_opened
 signal good_traded(kind: int, buying: bool)
@@ -30,7 +29,6 @@ var _expedition: VBoxContainer
 var _expedition_text: Label
 var _expedition_choices: Array[Button] = []
 var _research_log: Label
-var _consult: Button
 var _journal: VBoxContainer
 var _journal_tab: ScrollContainer
 var _expedition_tab: ScrollContainer
@@ -169,8 +167,6 @@ func _build_services() -> void:
 	_dock.add_child(_lab_status)
 	_lab_button = _button("", func() -> void: _voyage.continue_derelict_order(_lab_action))
 	_dock.add_child(_lab_button)
-	_consult = _button("Получить консультацию учёного", scientist_consulted.emit)
-	_dock.add_child(_consult)
 	_specialty = Label.new()
 	_dock.add_child(_specialty)
 	for index in SERVICE_NAMES.size():
@@ -289,7 +285,6 @@ func present(voyage: Voyage) -> void:
 	_lab_button.visible = not _lab_action.is_empty()
 	_lab_button.text = lab.get("button", {"resume": "Возобновить диагностику", "supplies": "Забрать образцы"}.get(_lab_action, ""))
 	_lab_button.disabled = not lab.get("enabled", true)
-	_consult.visible = station and _voyage.can_consult_scientist()
 	if journal:
 		_present_journal(world)
 		_present_journal_contracts()
@@ -364,10 +359,6 @@ func _present_journal(world: Galaxy) -> void:
 		if derelict.supply_sector >= 0:
 			var supply := world.systems[derelict.supply_sector]
 			entries.append("Образцы · %s · %s" % [supply.name, supply.station])
-	if story.results.has(Galaxy.Expeditions.Site.DEVICE) and not story.restored:
-		for system in story.labs:
-			if system not in story.consultants:
-				entries.append("Нужна консультация учёного · %s" % _voyage.system_data(system).station)
 	if _quest_history.button_pressed:
 		for site in story.results:
 			var system := _voyage.system_data(story.sites[site])

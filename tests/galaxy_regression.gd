@@ -522,8 +522,9 @@ func _test_session() -> void:
 func _test_expeditions(voyage: Voyage) -> void:
 	var world := voyage.galaxy
 	var story := world.expeditions
-	_check(story.sites.size() >= 7 and story.labs.size() == 2, "All expedition sites and scientists exist")
-	var choices := [1, 0, 1, 0]
+	_check(story.sites.size() == 6 and story.index_of("device") == -1 and story.labs.size() == 2,
+		"The retired expedition is absent and the scientists remain available")
+	var choices := [1, 0, 1]
 	for site in choices.size():
 		voyage.current_system = story.sites[site]
 		voyage._spawn_ship()
@@ -531,16 +532,7 @@ func _test_expeditions(voyage: Voyage) -> void:
 		voyage.ship_position = voyage.expedition_position()
 		_check(voyage.expedition_contact() == site, "The expedition can be inspected on approach")
 		voyage.resolve_expedition(site, choices[site])
-	_check(story.results.size() == 4 and not story.can_assemble(), "The whole chain requires scientist consultations")
-	for system in story.labs:
-		voyage.current_system = system
-		voyage._spawn_ship()
-		voyage._moor_at_checkpoint()
-		voyage.consult_scientist()
-	voyage.current_system = story.sites[Galaxy.Expeditions.Site.DEVICE]
-	voyage._spawn_ship()
-	voyage.ship_position = voyage.expedition_position()
-	voyage.resolve_expedition(Galaxy.Expeditions.Site.DEVICE, 1)
+	_check(story.results.size() == choices.size() and not story.restored, "Other expeditions can be completed independently")
 	var observatory := story.index_of("observatory")
 	voyage.current_system = story.sites[observatory]
 	voyage._spawn_ship()
@@ -552,12 +544,35 @@ func _test_expeditions(voyage: Voyage) -> void:
 	restored.restore(story.checkpoint(), world.systems, world.seed_text)
 	_check(restored.sites == story.sites and restored.results == story.results and restored.research == story.research,
 		"Expedition placement, choices and discoveries round trip by stable ID")
-	_check(story.restored and world.economy.news.any(func(line: String) -> bool: return line.contains("Расследование")),
-		"The restored device and the consequences of publishing the archive are recorded")
+	_check(world.economy.news.any(func(line: String) -> bool: return line.contains("Расследование")),
+		"The consequences of publishing the archive are recorded")
+
+	var old_locations := PackedInt32Array()
+	var removed_system := world.derelict.system
+	for id in Galaxy.Expeditions.LEGACY_ORDER:
+		old_locations.append(removed_system if id == "device" else story.sites[story.index_of(id)])
+	var old_save := {"sites": old_locations, "results": {3: 0, 4: 1}, "discovered": PackedInt32Array([3, 4]),
+		"labs": story.labs, "restored": true}
+	restored.restore(old_save, world.systems, world.seed_text)
+	var reserve := restored.index_of("reserve")
+	_check(removed_system not in restored.sites and restored.results == {reserve: 1}
+		and restored.discovered == PackedInt32Array([reserve]) and restored.restored,
+		"Numeric legacy saves discard the device and preserve the neighboring expedition and unlocked weapons")
+
+	var old_checkpoint := story.checkpoint().duplicate(true)
+	old_checkpoint.placement.device = removed_system
+	old_checkpoint.progress.device = 0
+	old_checkpoint.known.append("device")
+	story.restore(old_checkpoint, world.systems, world.seed_text)
+	_check(removed_system not in story.sites and not story.checkpoint().progress.has("device") and not story.restored,
+		"An unfinished device quest disappears from named checkpoints without granting its reward")
 
 
 func _test_relic_shot(voyage: Voyage) -> void:
 	var world := voyage.galaxy
+	var legacy := world.expeditions.checkpoint()
+	legacy["restored"] = true
+	world.expeditions.restore(legacy, world.systems, world.seed_text)
 	voyage.current_system = 0
 	voyage._spawn_ship()
 	voyage.heading = voyage.ship_position.angle_to_point(voyage.station_position())

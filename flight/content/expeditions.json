@@ -28,15 +28,6 @@
     ]
   },
   {
-    "id": "device",
-    "title": "Рассеянный прибор",
-    "intro": "В сухом доке лежит остов археотехнологического устройства.",
-    "choices": [
-      {"label": "Забрать остов прибора", "outcome": "Остов на борту. Соберите данные трёх экспедиций и посетите обе научные станции."},
-      {"label": "Собрать и испытать оружие", "after": "device", "requires": {"completed": ["quarantine", "archive", "voice"], "consultations": 2}, "outcome": "Прибор восстановлен. Доступны три сменные археотехнологические установки.", "effects": {"flag": "relic_armory"}}
-    ]
-  },
-  {
     "id": "reserve",
     "sprite": "res://assets/flight/derelict_depot.png",
     "title": "Резерв законсервирован",

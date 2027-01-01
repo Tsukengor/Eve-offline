@@ -521,7 +521,6 @@ func _build_run_overlays() -> void:
 	_galaxy_station.delivery_turned_in.connect(voyage.turn_in_galaxy_delivery)
 	_galaxy_station.delivery_cancelled.connect(voyage.cancel_galaxy_delivery)
 	_galaxy_station.expedition_resolved.connect(voyage.resolve_expedition)
-	_galaxy_station.scientist_consulted.connect(voyage.consult_scientist)
 	_galaxy_station.fleet_hired.connect(voyage.hire_fleet)
 	_galaxy_station.good_traded.connect(voyage.trade_galaxy_good)
 	_galaxy_station.hide()
