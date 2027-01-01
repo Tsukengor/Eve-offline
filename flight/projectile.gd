@@ -36,6 +36,18 @@ var beam_blocked := false
 var penetrated: Dictionary[Physics.Body, Dictionary] = {}
 var penetration_left := 0
 var contact_field := false
+var contact_time := 0.0
+var launch_delay := 0.0
+var bounced := false
+var fork_end := Vector2.ZERO
+var fork_blocked := false
+var pulse_age := 0.0
+var pending: Array[Dictionary] = []
+var attached: Physics.Body
+var attachment := Vector2.ZERO
+var final_target
+var final_tile := Deck.INVALID_CELL
+var final_side := Vector2.ZERO
 
 
 func launch(origin: Vector2, direction: Vector2) -> void:

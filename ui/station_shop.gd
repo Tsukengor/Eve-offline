@@ -6,6 +6,7 @@ signal recruit_hired(id: int)
 signal refit_bought(key: String)
 signal weapon_fitted(index: int)
 signal relic_fitted(index: int)
+signal archo_fitted
 
 var crew_only := false
 var _voyage: Voyage
@@ -65,14 +66,24 @@ func _equipment_offers(world: Voyage.Galaxy, sector: int) -> void:
 		if profile not in weapons:
 			weapons.append(profile)
 	for profile in weapons:
-		var price: int = maxi(85, Voyage.Adventure.WEAPON_PRICES[profile])
+		if profile < 0 or profile >= Voyage.TEST_WEAPONS.size():
+			continue
+		var price: int = maxi(85, Voyage.Catalog.price(profile))
 		var owned := profile in world.weapon_stock
 		var option := "Установить" if owned else "Купить и установить · %d \uE000" % price
 		var button := _button("%s · %s" % [Voyage.TEST_WEAPONS[profile].title,
 			"установлено" if world.fitted_weapon == profile and world.fitted_relic < 0 else option], weapon_fitted.emit.bind(profile))
 		button.disabled = world.fitted_weapon == profile and world.fitted_relic < 0 or not owned and world.credits < price
+		button.tooltip_text = Voyage.TEST_WEAPONS[profile].description
+		button.icon = Voyage.TEST_WEAPONS[profile].icon
 		_items.add_child(button)
 
+	if world.derelict.stage == Voyage.Galaxy.CloakedDerelict.Stage.CLAIMED:
+		var archo := _button("Архолазер", archo_fitted.emit)
+		archo.disabled = world.fitted_weapon == Voyage.ARCHO_INDEX and world.fitted_relic < 0
+		archo.icon = Voyage.Catalog.ARCHO.icon
+		archo.tooltip_text = Voyage.Catalog.ARCHO.description
+		_items.add_child(archo)
 
 	if world.expeditions.restored:
 		for index in Voyage.Relics.TITLES.size():

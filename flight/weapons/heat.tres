@@ -1,0 +1,20 @@
+[gd_resource type="Resource" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://flight/weapon_profile.gd" id="1"]
+[ext_resource type="PackedScene" path="res://flight/kinetic_projectile.tscn" id="2"]
+
+[ext_resource type="Texture2D" path="res://assets/flight/weapons/heat.png" id="3"]
+
+[resource]
+script = ExtResource("1")
+icon = ExtResource("3")
+projectile = ExtResource("2")
+kind = 1
+crew_damage = 9.0
+breach_chance = 0.03
+laser_energy_per_second = 42.0
+title = "Резак"
+description = "Удержание луча на отсеке усиливает нагрев."
+effect = 6
+price = 175
+damage = 27.0

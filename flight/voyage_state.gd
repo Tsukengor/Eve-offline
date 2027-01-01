@@ -39,11 +39,11 @@ const SwarmShip = preload("res://flight/swarm_enemy.gd")
 const Drone = preload("res://flight/drone.gd")
 const DRONE_WEAPON := preload("res://flight/drone_weapon.tres")
 const MISSILE_WEAPON := preload("res://flight/missile_weapon.tres")
-const TEST_WEAPONS := [
-	preload("res://flight/kinetic_weapon.tres"), preload("res://flight/laser_weapon.tres"),
-	MISSILE_WEAPON, preload("res://flight/emp_weapon.tres"),
-	preload("res://flight/rail_weapon.tres"),
-]
+const Catalog = preload("res://flight/weapon_catalog.gd")
+const TEST_WEAPONS := Catalog.ORDINARY
+const ARCHO_INDEX := -2
+const INNOVATION_INDEX := -3
+static var test_archo_index: int = TEST_WEAPONS.size() + Relics.TITLES.size()
 const FleetComputer = preload("res://flight/fleet_computer.gd")
 const FLEET_ION_CLOUDS := 5
 const FLEET_ENVIRONMENTS := Galaxy.HAZARDS + ["Локальные ионные облака"]
@@ -163,6 +163,9 @@ var test_weapon := 0
 var _voyage_weapon: WeaponProfile
 var laser_beam: Projectile
 var _laser_spent := false
+var _rail_charge := 0.0
+var _released_charge := 0.0
+var debug_dirty := false
 var weapon_cooldown := 0.0
 var flash_remaining := 0.0
 var relic_flash := 0.0
@@ -257,11 +260,13 @@ func configure(ship_deck: DeckSimulation) -> void:
 
 
 func reset() -> void:
+	debug_dirty = false
+	_rail_charge = 0.0
 	_clear_jump()
 	_clear_allies()
 	beacon_remaining = 0.0
 	beacon_ambush = false
-	weapon = TEST_WEAPONS[mini(test_weapon, TEST_WEAPONS.size() - 1)] if in_arena else _voyage_weapon
+	weapon = _test_profile(test_weapon) if in_arena else _voyage_weapon
 	_clear_enemies()
 	if is_instance_valid(_cascade_enemy) and not _cascade_enemy.is_queued_for_deletion():
 		_cascade_enemy.queue_free()
@@ -399,7 +404,7 @@ func _spawn_enemy(at: Vector2, kind: Opponent = Opponent.DRILL, armament := -1, 
 		Opponent.INTERCEPTOR: hostile.fleet_role = EnemyShip.FleetRole.BOARDER
 	if armament >= 0:
 		hostile.weapon = TEST_WEAPONS[armament]
-		hostile.weapon_frames = FLEET_WEAPON_FRAMES.get(armament)
+		hostile.weapon_frames = FLEET_WEAPON_FRAMES.get(hostile.weapon.kind)
 		if hostile.weapon_frames != null:
 			var atlas := AtlasTexture.new()
 			atlas.atlas = hostile.weapon_frames
@@ -950,13 +955,27 @@ func _physics_process(delta: float) -> void:
 	var changed_wrecks := _advance_wrecks(delta)
 	var changed_loot := _advance_salvage(delta)
 	var channeling := selected_relic() < 0 and weapon != null and weapon.kind == WeaponProfile.Kind.LASER
+	var charging := selected_relic() < 0 and weapon != null and weapon.effect == WeaponProfile.Effect.CHARGE
 	if firing and channeling:
 		fire()
 	var changed_weapons := _advance_weapons(delta)
 	_advance_jump(delta)
 	if galaxy != null:
 		_advance_beacon(delta)
-	if firing and not channeling and fire():
+	if charging:
+		if firing and weapon_cooldown <= 0.0 and weapon_efficiency() > 0.0:
+			_rail_charge = minf(1.3, _rail_charge + delta)
+			changed_weapons = true
+		elif not firing and manual_control and not docked and jump_target < 0 and _rail_charge > 0.0:
+			_released_charge = _rail_charge
+			_rail_charge = 0.0
+			var released := fire()
+			_released_charge = 0.0
+			if released:
+				return
+		else:
+			_rail_charge = 0.0
+	elif firing and not channeling and fire():
 		return # Firing already notified the view.
 	if changed_flight or changed_weapons or changed_battle or changed_rocks or changed_wrecks or changed_loot or changed_shield or not in_arena:
 		changed.emit()
@@ -1012,17 +1031,24 @@ func advance_flight(delta: float, steering: float, forward_thrust: bool, braking
 
 
 func select_test_weapon(index: int) -> void:
-	if not in_arena or index < 0 or index >= TEST_WEAPONS.size() + Relics.TITLES.size():
+	if not in_arena or index < 0 or index > test_archo_index:
 		return
 	stop_laser()
+	_rail_charge = 0.0
 	test_weapon = index
-	weapon = TEST_WEAPONS[mini(index, TEST_WEAPONS.size() - 1)]
+	weapon = _test_profile(index)
 	changed.emit()
 
 
+func _test_profile(index: int) -> WeaponProfile:
+	return Catalog.ARCHO if index == test_archo_index else TEST_WEAPONS[mini(index, TEST_WEAPONS.size() - 1)]
+
+
 func selected_relic() -> int:
+	if weapon == Catalog.INNOVATION or weapon == Catalog.ARCHO:
+		return -1
 	if in_arena:
-		return test_weapon - TEST_WEAPONS.size() if test_weapon >= TEST_WEAPONS.size() else -1
+		return test_weapon - TEST_WEAPONS.size() if test_weapon >= TEST_WEAPONS.size() and test_weapon < test_archo_index else -1
 	return galaxy.fitted_relic if galaxy != null else -1
 
 
@@ -1046,12 +1072,18 @@ func weapon_cycle() -> float:
 			or stage == Stage.COMPLETE or not battle_result.is_empty() or weapon_efficiency() <= 0.0:
 		return -1.0
 	var relic := selected_relic()
+	if relic < 0 and weapon.effect == WeaponProfile.Effect.CHARGE and _rail_charge > 0.0:
+		return _rail_charge / 1.3
 	if relic < 0 and weapon.kind == WeaponProfile.Kind.LASER:
 		return 1.0 if is_instance_valid(laser_beam) else (0.0 if _laser_spent else clampf(deck.power.energy, 0.0, 1.0))
 	var cost: float = Relics.ENERGY[relic] if relic >= 0 else weapon.energy_cost
 	var duration: float = Relics.COOLDOWN[relic] if relic >= 0 else weapon.cooldown / weapon_efficiency()
 	var charge := 1.0 if cost <= 0.0 else minf(1.0, deck.power.energy / cost)
 	return minf(charge, clampf(1.0 - weapon_cooldown / maxf(0.01, duration), 0.0, 1.0))
+
+
+func weapon_charge() -> float:
+	return _rail_charge / 1.3
 
 
 func weapon_status() -> String:
@@ -1070,6 +1102,8 @@ func weapon_status() -> String:
 		return "Заблокировано"
 	if weapon.kind == WeaponProfile.Kind.LASER:
 		return "Луч активен" if is_instance_valid(laser_beam) else ("Зарядка" if _laser_spent or deck.power.energy <= 0.0 else "Готово")
+	if weapon.effect == WeaponProfile.Effect.CHARGE and _rail_charge > 0.0:
+		return "Заряд накопителя · %d %%" % roundi(_rail_charge / 1.3 * 100.0)
 	if weapon_cooldown > 0.0:
 		return "Перезарядка"
 	return "Готово" if deck.power.can_spend(weapon.energy_cost) else "Зарядка"
@@ -1107,6 +1141,9 @@ func fire() -> bool:
 	mount.y = -weapon.muzzle_offset
 	if not _launch_shot(weapon, body, mount, angle, false):
 		return false
+	if weapon.effect == WeaponProfile.Effect.CHARGE:
+		projectiles.back().damage *= 1.0 + _released_charge / 1.3
+		projectiles.back().penetration_left += floori(_released_charge * 2.0)
 	if is_laser:
 		laser_beam = projectiles.back()
 		laser_beam.automated = gunner == null
@@ -1192,8 +1229,9 @@ func assisted_target() -> Dictionary:
 		var offset := candidate.body.position - origin
 		if offset.length_squared() > 950.0 ** 2 or absf(angle_difference(heading, offset.angle())) > deg_to_rad(13.0):
 			continue
-		if offset.length_squared() < best:
-			best = offset.length_squared()
+		var priority := offset.length_squared() * (0.25 if candidate.body.marked > 0.0 else 1.0)
+		if priority < best:
+			best = priority
 			target = candidate.body
 	if target == null:
 		return {}
@@ -1234,7 +1272,11 @@ func _advance_weapons(delta: float) -> bool:
 				Weapons.jam_missiles(projectile, delta, projectiles)
 		for index in range(projectiles.size() - 1, -1, -1):
 			var projectile := projectiles[index]
-			if not Weapons.tick(projectile, delta, targets, station, wreck_colliders):
+			var active := Weapons.tick(projectile, delta, targets, station, wreck_colliders)
+			for child in projectile.pending:
+				_spawn_submunition(projectile, child)
+			projectile.pending.clear()
+			if not active:
 				if projectile == laser_beam:
 					_laser_spent = deck.power.energy <= 0.0
 					laser_beam = null
@@ -1283,7 +1325,34 @@ func _launch_shot(profile: WeaponProfile, shooter: Physics.Body, mount: Vector2,
 	Weapons.begin(shot, profile, shooter, mount, angle, hostile, targets)
 	add_child(shot)
 	projectiles.append(shot)
+	shooter.firing = 0.8
+	match profile.effect:
+		WeaponProfile.Effect.BURST:
+			for delay: float in [0.09, 0.18]:
+				_spawn_submunition(shot, {"delay": delay})
+		WeaponProfile.Effect.PELLETS:
+			for spread: float in [-0.18, -0.09, 0.09, 0.18]:
+				_spawn_submunition(shot, {"offset": spread})
 	return true
+
+
+func _spawn_submunition(parent: Projectile, parameters: Dictionary) -> void:
+	var shot := parent.profile.projectile.instantiate() as Projectile
+	var targets: Array[Weapons.Target] = []
+	var split: bool = parameters.get("split", false)
+	if split:
+		targets = _weapon_targets()
+	var offset: float = parameters.get("offset", 0.0)
+	Weapons.begin(shot, parent.profile, parent.shooter, parent.mount, parent.angle + offset, parent.hostile, targets)
+	shot.launch_delay = parameters.get("delay", 0.0)
+	if split:
+		shot.position = parent.position
+		shot.remaining = minf(parent.remaining, 2.1)
+		shot.bounced = true
+		shot.damage *= 0.63
+		shot.crew_damage *= 0.63
+	add_child(shot)
+	projectiles.append(shot)
 
 
 func _advance_battle(delta: float) -> bool:
@@ -1800,8 +1869,11 @@ func _enter_station_guards() -> void:
 		var angle := -PI * 0.7 + float(index) * TAU / float(count)
 		var guard := _spawn_enemy(station_position() + Vector2.from_angle(angle) * 410.0,
 			Opponent.MISSILE_FIGHTER if index % 4 == 2 else Opponent.FIGHTER)
+		if galaxy.politics.innovations.has(system_data(current_system).owner) and index % 4 != 2:
+			guard.weapon = Catalog.INNOVATION
+			guard.call_sign = Catalog.INNOVATION.title
 		guard.station_guard = true
-		guard.call_sign = "Гарнизон · %02d" % (index + 1)
+		guard.call_sign = "Гарнизон · %02d · %s" % [index + 1, guard.weapon.title]
 		guard.encounter_slot = index
 		guard.heading = angle + PI * 0.5
 		station_guards.append(guard)
@@ -2082,9 +2154,10 @@ func _fire_hostile(hostile: EnemyShip, hostile_to_player := true) -> void:
 		if not _launch_shot(profile, hostile.body, mount, angle, hostile_to_player, hostile.combat_target):
 			return
 		if profile.kind == WeaponProfile.Kind.LASER:
-			projectiles.back().channel_time = 0.48
+			projectiles.back().channel_time = 0.95 if profile.effect == WeaponProfile.Effect.INNOVATION_PULSE else 0.48
 	hostile.deck.power.spend(profile.energy_cost)
-	hostile.weapons_cooldown = maxf(profile.cooldown, 0.75) if profile.kind == WeaponProfile.Kind.LASER else profile.cooldown
+	var laser_cooldown := 1.2 if profile.effect == WeaponProfile.Effect.INNOVATION_PULSE else 0.75
+	hostile.weapons_cooldown = maxf(profile.cooldown, laser_cooldown) if profile.kind == WeaponProfile.Kind.LASER else profile.cooldown
 	hostile.flash_remaining = FLASH_SECONDS
 	weapon_fired.emit(profile.kind)
 
@@ -2204,7 +2277,10 @@ func start_galaxy(world: Galaxy, saved := {}) -> void:
 		_destroyed_asteroids = saved.removed_rocks.duplicate(true)
 	_spawn_ship()
 	_apply_ship_refits(galaxy.refits)
-	weapon = TEST_WEAPONS[clampi(galaxy.fitted_weapon, 0, TEST_WEAPONS.size() - 1)]
+	match galaxy.fitted_weapon:
+		ARCHO_INDEX: weapon = Catalog.ARCHO
+		INNOVATION_INDEX: weapon = Catalog.INNOVATION
+		_: weapon = TEST_WEAPONS[clampi(galaxy.fitted_weapon, 0, TEST_WEAPONS.size() - 1)]
 	if saved.is_empty():
 		_moor_at_checkpoint()
 		notice = "Вольный маяк. Откройте карту, чтобы проложить маршрут."
@@ -2230,7 +2306,9 @@ func galaxy_save_blocker() -> String:
 	return ""
 
 
-func save_galaxy(automatic := false) -> Error:
+func save_galaxy(automatic := false, debug_command := false) -> Error:
+	if debug_dirty and not debug_command:
+		return OK if automatic else ERR_UNAUTHORIZED
 	if not galaxy_save_blocker().is_empty():
 		return ERR_BUSY
 	_store_station_defense()
@@ -2539,7 +2617,7 @@ func fit_galaxy_weapon(index: int) -> void:
 	if not station_access() or index < 0 or index >= TEST_WEAPONS.size():
 		return
 	if index not in galaxy.weapon_stock:
-		var price: int = maxi(85, Adventure.WEAPON_PRICES[index])
+		var price: int = maxi(85, Catalog.price(index))
 		if index not in galaxy.weapons_for_sale(current_system) or galaxy.credits < price:
 			return
 		galaxy.credits -= price
@@ -2583,13 +2661,19 @@ func sell_metal_samples() -> void:
 	if not station_access():
 		return
 	var market := galaxy.economy
-	if market.metal_samples == 0:
+	var available := sellable_metal_samples()
+	if available == 0:
 		return
-	var payment := market.metal_samples * Galaxy.Economy.METAL_SAMPLE_PRICE
-	market.metal_samples = 0
+	var payment := available * Galaxy.Economy.METAL_SAMPLE_PRICE
+	market.metal_samples -= available
 	galaxy.credits += payment
 	notice = "Образцы редких металлов проданы за %d \uE000." % payment
 	_save_galaxy_purchase()
+
+
+func sellable_metal_samples() -> int:
+	var reserved := Galaxy.CloakedDerelict.SAMPLES if galaxy.derelict.stage == Galaxy.CloakedDerelict.Stage.MATERIALS else 0
+	return maxi(0, galaxy.economy.metal_samples - reserved)
 
 
 func _save_galaxy_purchase() -> void:
@@ -2686,14 +2770,91 @@ func _derelict_explosion() -> void:
 
 func can_deliver_derelict_weapon() -> bool:
 	return station_access() and galaxy.derelict.stage == Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON \
-		and current_system in galaxy.expeditions.labs
+		and current_system in galaxy.quest_labs()
 
 
 func deliver_derelict_weapon() -> void:
 	if not can_deliver_derelict_weapon():
 		return
-	galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DIAGNOSIS
+	galaxy.derelict.diagnose(current_system, galaxy.day)
 	notice = Galaxy.CloakedDerelict.DIAGNOSIS + "."
+	_save_galaxy_purchase()
+
+
+func derelict_lab_action() -> Dictionary:
+	if not station_access():
+		return {}
+	var quest := galaxy.derelict
+	var stages := Galaxy.CloakedDerelict.Stage
+	if quest.stage == stages.MATERIALS and current_system == quest.supply_sector:
+		return {"text": "Забрать недостающие образцы", "action": "supplies"}
+	if current_system not in galaxy.quest_labs():
+		if quest.stage in [stages.DELIVER_WEAPON, stages.DIAGNOSIS, stages.OFFER] and current_system in galaxy.expeditions.labs:
+			return {"text": "Учёные отказываются исследовать оружие, опасаясь за свою безопасность.", "action": ""}
+		return {}
+	var accessible := quest.lab < 0 or current_system == galaxy.quest_lab()
+	if not accessible:
+		return {}
+	match quest.stage:
+		stages.DIAGNOSIS:
+			return {"text": quest.summary(), "action": "resume" if quest.lab < 0 else ""}
+		stages.OFFER:
+			var owner: int = system_data(current_system).owner
+			return {"text": "Диагностика выявила, что луч продолжает нагревать отсек после разрыва контакта. Цена ремонта: %d кредитов и %d образца. Оплатив заказ, вы передадите результаты исследования государству «%s»." % [
+				quest.PRICE, quest.SAMPLES, Galaxy.EMPIRES[owner]],
+				"action": "pay", "button": "Подтвердить оплату", "enabled": galaxy.credits >= quest.PRICE}
+		stages.MATERIALS:
+			if galaxy.economy.metal_samples >= quest.SAMPLES:
+				return {"text": quest.summary(), "action": "materials", "button": "Передать три образца"}
+			return {"text": quest.summary(), "action": "route" if quest.supply_sector < 0 else "",
+				"button": "Узнать, где взять образцы"}
+		stages.REPAIR:
+			return {"text": quest.summary(), "action": ""}
+		stages.READY:
+			return {"text": quest.summary(), "action": "collect", "button": "Забрать архолазер"}
+	return {}
+
+
+func continue_derelict_order(action: String) -> void:
+	var offer := derelict_lab_action()
+	if offer.get("action", "") != action or action.is_empty() or not offer.get("enabled", true):
+		return
+	var quest := galaxy.derelict
+	match action:
+		"resume":
+			quest.diagnose(current_system, galaxy.day)
+		"pay":
+			quest.lab = current_system
+			galaxy.credits -= quest.PRICE
+			quest.order_repair(system_data(current_system).owner, galaxy.day)
+		"route":
+			quest.supply_sector = galaxy.derelict_supply_port(current_system)
+			if quest.supply_sector < 0:
+				notice = "Нет доступной станции с запасами. Образцы можно найти в ходе экспедиций."
+				changed.emit()
+				return
+		"supplies":
+			galaxy.economy.metal_samples = maxi(quest.SAMPLES, galaxy.economy.metal_samples)
+			quest.supply_sector = -1
+		"materials":
+			galaxy.economy.metal_samples -= quest.SAMPLES
+			quest.lab = current_system
+			quest.deliver_samples(galaxy.day)
+		"collect":
+			quest.stage = Galaxy.CloakedDerelict.Stage.CLAIMED
+			fit_galaxy_archo()
+			return
+	notice = quest.summary()
+	_save_galaxy_purchase()
+
+
+func fit_galaxy_archo() -> void:
+	if not station_access() or galaxy.derelict.stage != Galaxy.CloakedDerelict.Stage.CLAIMED:
+		return
+	galaxy.fitted_weapon = ARCHO_INDEX
+	galaxy.fitted_relic = -1
+	weapon = Catalog.ARCHO
+	notice = "Архолазер установлен."
 	_save_galaxy_purchase()
 
 
@@ -3080,7 +3241,10 @@ func start_adventure(continue_saved: bool) -> void:
 	_spawn_ship()
 	_enter_adventure_sector()
 	_apply_adventure_upgrades()
-	weapon = TEST_WEAPONS[adventure.slots[adventure.equipped]]
+	match adventure.debug_weapon:
+		ARCHO_INDEX: weapon = Catalog.ARCHO
+		INNOVATION_INDEX: weapon = Catalog.INNOVATION
+		_: weapon = TEST_WEAPONS[adventure.slots[adventure.equipped]]
 	_sync_freight()
 	computer = Computer.new()
 	computer.outage = deck.computer_interrupted
@@ -3302,13 +3466,77 @@ func _arrive_at_adventure_station() -> void:
 	_save_adventure()
 
 
-func _save_adventure() -> void:
+func _save_adventure(debug_command := false) -> Error:
+	if debug_dirty and not debug_command:
+		return OK
 	var health: Array[float] = []
 	for member in deck.crew:
 		health.append(member.health)
 	adventure.computer_settings = computer.levels.duplicate()
-	if adventure.save(current_system, health, deck.crew_checkpoint()) != OK:
+	var result := adventure.save(current_system, health, deck.crew_checkpoint())
+	if result != OK:
 		notice += " Сохранение не записано."
+	return result
+
+
+func debug_save() -> Error:
+	var result := ERR_UNAVAILABLE
+	if galaxy != null:
+		result = save_galaxy(false, true)
+	elif adventure != null and docked:
+		result = _save_adventure(true)
+	if result == OK:
+		debug_dirty = false
+	return result
+
+
+func debug_refit(module: String, level: int) -> bool:
+	var levels: Dictionary
+	if galaxy != null:
+		levels = galaxy.refits
+	elif adventure != null:
+		levels = adventure.levels
+	else:
+		levels = {"thrusters": 0, "reactor": 0, "shield": 0}
+	if not levels.has(module):
+		return false
+	levels[module] = level
+	_apply_ship_refits(levels, false)
+	return true
+
+
+func debug_refresh_sector() -> void:
+	if galaxy != null and galaxy_save_blocker().is_empty():
+		_store_station_defense()
+		_enter_station_guards()
+
+
+func debug_equip(id: String) -> void:
+	stop_laser()
+	_rail_charge = 0.0
+	weapon_cooldown = 0.0
+	var index := id.to_int()
+	if id == "archo":
+		index = ARCHO_INDEX
+	elif id == "innovation":
+		index = INNOVATION_INDEX
+	match index:
+		ARCHO_INDEX: weapon = Catalog.ARCHO
+		INNOVATION_INDEX: weapon = Catalog.INNOVATION
+		_: weapon = TEST_WEAPONS[index]
+	if galaxy != null:
+		galaxy.fitted_weapon = index
+		galaxy.fitted_relic = -1
+		if index >= 0 and index not in galaxy.weapon_stock:
+			galaxy.weapon_stock.append(index)
+	elif adventure != null:
+		adventure.debug_weapon = index if index < 0 else 0
+		if index >= 0:
+			if index not in adventure.unlocked:
+				adventure.unlocked.append(index)
+			adventure.equip_weapon(adventure.equipped, index)
+	elif in_arena and index != INNOVATION_INDEX:
+		test_weapon = test_archo_index if index == ARCHO_INDEX else index
 
 
 func _sync_freight() -> void:
@@ -3390,6 +3618,8 @@ func purchase_weapon(index: int) -> bool:
 func mount_weapon(slot: int, profile: int) -> bool:
 	if adventure == null or not docked or not adventure.equip_weapon(slot, profile):
 		return false
+	adventure.debug_weapon = 0
+	_rail_charge = 0.0
 	weapon = TEST_WEAPONS[adventure.slots[adventure.equipped]]
 	_save_adventure()
 	changed.emit()
@@ -3400,6 +3630,8 @@ func cycle_weapon() -> void:
 	if adventure == null or not battle_result.is_empty():
 		return
 	stop_laser()
+	_rail_charge = 0.0
+	adventure.debug_weapon = 0
 	_laser_spent = Input.is_action_pressed("flight_fire")
 	adventure.equipped = 1 - adventure.equipped
 	weapon = TEST_WEAPONS[adventure.slots[adventure.equipped]]

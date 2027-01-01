@@ -1,0 +1,17 @@
+[gd_resource type="Resource" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://flight/weapon_profile.gd" id="1"]
+[ext_resource type="PackedScene" path="res://flight/kinetic_projectile.tscn" id="2"]
+
+[ext_resource type="Texture2D" path="res://assets/flight/weapons/splash.png" id="3"]
+
+[resource]
+script = ExtResource("1")
+icon = ExtResource("3")
+projectile = ExtResource("2")
+title = "Фугас"
+description = "Удар распространяется на соседние отсеки."
+effect = 5
+price = 205
+damage = 23.0
+energy_cost = 18.0

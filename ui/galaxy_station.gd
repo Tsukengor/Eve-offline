@@ -23,6 +23,9 @@ var derelict_mode := false
 var _derelict_tab: ScrollContainer
 var _derelict: DerelictEncounter
 var _diagnosis: Button
+var _lab_status: Label
+var _lab_button: Button
+var _lab_action := ""
 var _expedition: VBoxContainer
 var _expedition_text: Label
 var _expedition_choices: Array[Button] = []
@@ -161,6 +164,11 @@ func _build_services() -> void:
 	_services_tab = _add_scroll_tab("Услуги", _dock)
 	_diagnosis = _button("Передать повреждённое оружие учёным", func() -> void: _voyage.deliver_derelict_weapon())
 	_dock.add_child(_diagnosis)
+	_lab_status = Label.new()
+	_lab_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dock.add_child(_lab_status)
+	_lab_button = _button("", func() -> void: _voyage.continue_derelict_order(_lab_action))
+	_dock.add_child(_lab_button)
 	_consult = _button("Получить консультацию учёного", scientist_consulted.emit)
 	_dock.add_child(_consult)
 	_specialty = Label.new()
@@ -199,6 +207,7 @@ func _build_trade() -> void:
 	_gear_shop = StationShop.new()
 	_gear_shop.refit_bought.connect(func(key: String) -> void: _voyage.buy_galaxy_refit(key))
 	_gear_shop.weapon_fitted.connect(func(index: int) -> void: _voyage.fit_galaxy_weapon(index))
+	_gear_shop.archo_fitted.connect(func() -> void: _voyage.fit_galaxy_archo())
 	_gear_shop.relic_fitted.connect(func(index: int) -> void: _voyage.fit_relic(index))
 	_trade.add_child(_gear_shop)
 	_trade.add_child(HSeparator.new())
@@ -273,6 +282,13 @@ func present(voyage: Voyage) -> void:
 	_present_services(owner, station)
 	_present_market(world, sector, station)
 	_diagnosis.visible = station and _voyage.can_deliver_derelict_weapon()
+	var lab := _voyage.derelict_lab_action() if station else {}
+	_lab_action = lab.get("action", "")
+	_lab_status.visible = not lab.is_empty()
+	_lab_status.text = lab.get("text", "")
+	_lab_button.visible = not _lab_action.is_empty()
+	_lab_button.text = lab.get("button", {"resume": "Возобновить диагностику", "supplies": "Забрать образцы"}.get(_lab_action, ""))
+	_lab_button.disabled = not lab.get("enabled", true)
 	_consult.visible = station and _voyage.can_consult_scientist()
 	if journal:
 		_present_journal(world)
@@ -336,11 +352,18 @@ func _present_journal(world: Galaxy) -> void:
 		entries.append("%s · %s\n%s" % [Galaxy.CloakedDerelict.TITLE, _voyage.system_data(derelict.system).name, derelict.summary()])
 		if derelict.stage == Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON:
 			var labs := PackedStringArray()
-			for system in story.labs:
+			for system in world.quest_labs():
 				if not world.station_destroyed(system):
 					labs.append(_voyage.system_data(system).station)
 			if not labs.is_empty():
 				entries.append("Станции с учёными: %s." % ", ".join(labs))
+		var lab := world.quest_lab()
+		if derelict.stage in [Galaxy.CloakedDerelict.Stage.DIAGNOSIS, Galaxy.CloakedDerelict.Stage.OFFER,
+				Galaxy.CloakedDerelict.Stage.MATERIALS, Galaxy.CloakedDerelict.Stage.REPAIR, Galaxy.CloakedDerelict.Stage.READY] and lab >= 0:
+			entries.append("Лаборатория · %s · %s" % [world.systems[lab].name, world.systems[lab].station])
+		if derelict.supply_sector >= 0:
+			var supply := world.systems[derelict.supply_sector]
+			entries.append("Образцы · %s · %s" % [supply.name, supply.station])
 	if story.results.has(Galaxy.Expeditions.Site.DEVICE) and not story.restored:
 		for system in story.labs:
 			if system not in story.consultants:
@@ -476,7 +499,9 @@ func _present_market(world: Galaxy, sector: int, station: bool) -> void:
 	_tabs.set_tab_hidden(_market_tab.get_index(), not station)
 	_sample_row.visible = station and market.metal_samples > 0
 	_sample_description.text = "Образцы редких металлов · %d" % market.metal_samples
-	_sample_sale.text = "Продать за %d \uE000" % (market.metal_samples * Galaxy.Economy.METAL_SAMPLE_PRICE)
+	var sellable := _voyage.sellable_metal_samples()
+	_sample_sale.disabled = sellable == 0
+	_sample_sale.text = "Для заказа учёных" if sellable == 0 else "Продать за %d \uE000" % (sellable * Galaxy.Economy.METAL_SAMPLE_PRICE)
 	_tabs.set_tab_hidden(_news.get_index(), station or expedition_site >= 0 or not _voyage.station_access() and not _voyage.computer.enabled("news"))
 	if station:
 		_crew_shop.present(_voyage)

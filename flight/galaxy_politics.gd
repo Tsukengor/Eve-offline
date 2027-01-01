@@ -5,6 +5,7 @@ const WAR_RELATION := -45
 const STATION_OUTPUT := [24.0, 40.0, 72.0]
 const CAPITAL_OUTPUT := 136.0
 const NEWS_LIMIT := 40
+const INNOVATION_POWER := 1.24
 
 # name, relationship interval, relationship change, local influence (actor, neighbor), duration
 const EVENTS := [
@@ -29,6 +30,7 @@ var campaigns: Dictionary[int, Dictionary] = {}
 var mobilization: Dictionary[int, int] = {}
 var losses: Dictionary[int, Dictionary] = {}
 var news: Array[String] = []
+var innovations: Dictionary[int, int] = {}
 var influence: Array[PackedFloat32Array] = []
 var _local_autonomy := PackedFloat32Array()
 var _falloff: Dictionary[int, PackedFloat32Array] = {}
@@ -42,6 +44,7 @@ func initialize(world, saved := {}) -> void:
 	mobilization.assign(saved.get("mobilization", {}))
 	losses.assign(saved.get("losses", {}))
 	news.assign(saved.get("news", []))
+	innovations.assign(saved.get("innovations", {}))
 	if not saved.has("relations"):
 		for first: int in world.empire_count:
 			for second in range(first + 1, world.empire_count):
@@ -62,7 +65,18 @@ func initialize(world, saved := {}) -> void:
 
 func checkpoint() -> Dictionary:
 	return {"relations": relations, "pressure": pressure, "modifiers": modifiers, "campaigns": campaigns,
-		"mobilization": mobilization, "losses": losses, "news": news}
+		"mobilization": mobilization, "losses": losses, "news": news, "innovations": innovations}
+
+
+func unlock_innovation(world, owner: int) -> void:
+	if owner < 0 or owner >= world.empire_count or innovations.has(owner):
+		return
+	innovations[owner] = world.day
+	report(world.day, "%s начинает оснащать флот импульсными лазерами." % world.EMPIRES[owner])
+
+
+func firepower(owner: int) -> float:
+	return INNOVATION_POWER if innovations.has(owner) else 1.0
 
 
 func relation(first: int, second: int) -> int:
@@ -291,7 +305,9 @@ func _start_campaign(world, borders: Dictionary, rng: RandomNumberGenerator) -> 
 				var distance: Vector2 = world.systems[origin].map - world.systems[target].map
 				var support := influence[target][actor]
 				var defense := _defense_power(world, target)
-				var value := float(ships) + minf(support * 0.10, 4.0) - defense * 0.70 - distance.length() * 0.14
+				var value := float(ships) * firepower(actor) + minf(support * 0.10, 4.0) - defense * 0.70 - distance.length() * 0.14
+				if innovations.has(actor):
+					value += 1.5
 				if not world.systems[target].station.is_empty() and not world.station_destroyed(target):
 					value += 2.0
 				value += 4.0 if not relief.is_empty() else 0.0
@@ -308,7 +324,7 @@ func _start_campaign(world, borders: Dictionary, rng: RandomNumberGenerator) -> 
 		return
 	best.arrival = world.day + route.size() + 1
 	campaigns[best.target] = best
-	mobilization[best.actor] = best.arrival + 10
+	mobilization[best.actor] = best.arrival + (6 if innovations.has(best.actor) else 10)
 	report(world.day, "%s · %s направляет %d кораблей в %s · прибытие в день %d" % [
 		"Ответное наступление" if not best.relief.is_empty() else "Наступление", world.EMPIRES[best.actor],
 		best.ships, world.systems[best.target].name, best.arrival])
@@ -344,7 +360,7 @@ func _defense_power(world, sector: int) -> float:
 		if not state.get("surrendered", false) and not state.get("burned", false):
 			station_power = [1.0, 2.5, 5.0][int(star.tier)]
 	var regional_support := minf(4.0, influence[sector][int(star.owner)] * 0.05)
-	return 1.5 + float(garrison(world, sector)) + station_power + regional_support
+	return 1.5 + float(garrison(world, sector)) * firepower(star.owner) + station_power + regional_support
 
 
 func _resolve_campaigns(world, rng: RandomNumberGenerator) -> void:
@@ -362,7 +378,7 @@ func _resolve_campaigns(world, rng: RandomNumberGenerator) -> void:
 		var reserves: int = operation.get("reserves", 0)
 		var ships := mini(operation.ships, garrison(world, source) + reserves)
 		var defense := _defense_power(world, sector)
-		var attack := float(ships) * rng.randf_range(0.65, 1.28)
+		var attack := float(ships) * firepower(operation.actor) * rng.randf_range(0.65, 1.28)
 		var casualties := mini(ships, maxi(1, roundi(defense * (0.28 if attack > defense else 0.50))))
 		lose_ships(world, source, mini(casualties, ships - reserves))
 		change_relation(operation.actor, operation.rival, -10)

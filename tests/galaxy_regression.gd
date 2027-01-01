@@ -5,6 +5,7 @@ const Run = preload("res://flight/run.gd")
 const Voyage = Run.Voyage
 const RUN := preload("res://flight/run.tscn")
 const MENU := preload("res://ui/main_menu.tscn")
+const DebugConsole = preload("res://ui/debug_console.gd")
 const TICK := 1.0 / 60.0
 
 var failures := 0
@@ -37,6 +38,8 @@ func _test() -> void:
 		if form == 1:
 			_check(world.map_extent.x > world.map_extent.y * 1.8, "The Milky Way is a band of stars")
 	_test_politics()
+	_test_derelict_research()
+	_test_research_services()
 	_test_save_removal()
 	await _test_session()
 	if failures == 0:
@@ -110,6 +113,93 @@ func _test_politics() -> void:
 		politics._resolve_campaigns(world, rng)
 		_check(world.systems[3].owner == 0 and politics.campaigns.is_empty(),
 			"A stronger attacking fleet can seize a system")
+
+
+func _test_derelict_research() -> void:
+	var world := Galaxy.new()
+	world.generate("derelict research", Galaxy.MIN_SYSTEMS, 2, 0, "Испытание")
+	var stages := Galaxy.CloakedDerelict.Stage
+	_check(0 not in world.quest_labs(), "Independent scientists decline to research the recovered weapon")
+	var lab := world.quest_labs()[0]
+	var owner: int = world.systems[lab].owner
+	var quest := world.derelict
+	quest.diagnose(lab, world.day)
+	_check(quest.stage == stages.DIAGNOSIS, "Analysis waits a day")
+	world.advance_day()
+	_check(quest.stage == stages.OFFER, "The paid offer follows diagnosis")
+	var paid_day := world.day
+	quest.order_repair(owner, paid_day)
+	var new_owner := 1 - owner
+	world.change_control(lab, new_owner, "Regression")
+	quest.deliver_samples(world.day)
+	for step in quest.REPAIR_DAYS - 1:
+		world.advance_day()
+	_check(quest.stage == stages.REPAIR, "Getting the samples starts the five-day repair")
+	world.advance_day()
+	_check(quest.stage == stages.READY, "The original becomes available after five days")
+	var restored := Galaxy.CloakedDerelict.new()
+	restored.restore(quest.checkpoint())
+	_check(restored.checkpoint() == quest.checkpoint(), "The research checkpoint preserves deliveries and timers")
+	while world.day < paid_day + quest.BREAKTHROUGH_DAYS - 1:
+		world.advance_day()
+	_check(world.politics.innovations.is_empty(), "No premature breakthrough")
+	world.advance_day()
+	_check(world.politics.innovations.get(owner) == world.day and not world.politics.innovations.has(new_owner),
+		"The country at payment gets the breakthrough after twenty days, even after the lab changes owners")
+	_check(world.politics.firepower(owner) > world.politics.firepower(new_owner), "The breakthrough strengthens fleets")
+	restored.restore({"system": quest.system, "stage": stages.DIAGNOSIS, "evacuation_found": true})
+	_check(restored.lab == -1 and restored.breakthrough_day == 0, "Legacy saves can resume diagnosis in a lab")
+
+
+func _test_research_services() -> void:
+	var world := Galaxy.new()
+	world.generate("repair services", Galaxy.MIN_SYSTEMS, 2, 0, "Quest services")
+	var run := RUN.instantiate() as Run
+	root.add_child(run)
+	var voyage := run.voyage
+	voyage.start_galaxy(world)
+	var stages := Galaxy.CloakedDerelict.Stage
+	world.derelict.stage = stages.DELIVER_WEAPON
+	_check(not voyage.can_deliver_derelict_weapon(), "The independent starting lab declines to diagnose")
+	var lab := world.quest_labs()[0]
+	voyage.current_system = lab
+	voyage._moor_at_checkpoint()
+	voyage.deliver_derelict_weapon()
+	_check(world.derelict.lab == lab, "Diagnosis begins at the selected state lab")
+	world.advance_day(lab)
+	world.credits = 500
+	var offer := voyage.derelict_lab_action()
+	_check(offer.action == "pay" and offer.text.contains("передадите результаты"), "The offer warns about sharing research before payment")
+	voyage.continue_derelict_order("pay")
+	voyage.continue_derelict_order("pay")
+	_check(world.credits == 100, "Payment is collected exactly once")
+	voyage.continue_derelict_order("route")
+	var supply := world.derelict.supply_sector
+	_check(supply >= 0 and supply != lab, "Missing samples have a reachable supply run")
+	if supply >= 0:
+		voyage.current_system = supply
+		voyage._moor_at_checkpoint()
+		voyage.continue_derelict_order("supplies")
+	voyage.current_system = lab
+	voyage._moor_at_checkpoint()
+	_check(voyage.sellable_metal_samples() == 0, "Paid orders reserve the samples from the market")
+	voyage.continue_derelict_order("materials")
+	_check(world.economy.metal_samples == 0 and world.derelict.stage == stages.REPAIR, "Delivering consumes exactly three samples")
+	for day in world.derelict.REPAIR_DAYS:
+		world.advance_day(lab)
+	voyage.continue_derelict_order("collect")
+	_check(voyage.weapon == Voyage.Catalog.ARCHO and world.derelict.finished(), "The original can be collected and mounted")
+	var console := DebugConsole.new()
+	console.voyage = voyage
+	_check(console.execute("set world/credits 1500").contains("1500") and world.credits == 1500, "The console edits validated world parameters")
+	console.execute("set world/credits -1")
+	_check(world.credits == 1500, "The console rejects invalid values")
+	console.execute("relation 0 1 -62")
+	_check(world.politics.relation(0, 1) == -62, "The console edits diplomatic standings")
+	_check(voyage.save_galaxy() == ERR_UNAUTHORIZED, "Normal saves exclude staged console edits")
+	_check(console.execute("save").contains("сохранено") and not voyage.debug_dirty, "The console persists edits on an explicit command")
+	console.free()
+	run.free()
 
 
 func _test_save_removal() -> void:

@@ -19,7 +19,7 @@ const PICKUP_SPEED := 75.0
 const MODULE_NAMES := {"thrusters": "Маневровые сопла", "reactor": "Реактор", "shield": "Генератор щита"}
 const MODULE_EFFECTS := {"thrusters": "+20% тяги поворота", "reactor": "+20% скорости зарядки",
 	"shield": "+25 ед. ёмкости"}
-const WEAPON_PRICES := [0, 0, 110, 135, 165]
+const Catalog = preload("res://flight/weapon_catalog.gd")
 
 # Opponent indices follow Voyage.Opponent. Slots are stable across jumps and saves.
 const ENCOUNTERS := {
@@ -79,6 +79,7 @@ var roster: Array = []
 var recruit_seed := randi()
 var recruited: Dictionary[int, Array] = {}
 var computer_settings := {}
+var debug_weapon := 0
 var saved_system := 0
 
 
@@ -164,9 +165,9 @@ func buy_module(key: String) -> bool:
 
 
 func buy_weapon(index: int) -> bool:
-	if index < 0 or index >= WEAPON_PRICES.size() or index in unlocked or credits < WEAPON_PRICES[index]:
+	if index < 0 or index >= Catalog.ORDINARY.size() or index in unlocked or credits < Catalog.price(index):
 		return false
-	credits -= WEAPON_PRICES[index]
+	credits -= Catalog.price(index)
 	unlocked.append(index)
 	return true
 
@@ -208,7 +209,7 @@ func save(system: int, health: Array[float], members: Array = []) -> Error:
 		"system": system, "credits": credits, "parts": parts, "unlocked": unlocked, "slots": slots,
 		"equipped": equipped, "levels": levels, "accepted": accepted, "settled": settled,
 		"defeated": defeated, "containers": cargo, "crew_health": health, "roster": members,
-		"recruit_seed": recruit_seed, "recruited": recruited, "computer": computer_settings,
+		"recruit_seed": recruit_seed, "recruited": recruited, "computer": computer_settings, "debug_weapon": debug_weapon,
 	})
 	var temporary := save_path + ".tmp"
 	var result := config.save(temporary)
@@ -229,15 +230,16 @@ func load_checkpoint(system_count: int) -> bool:
 	saved_system = state.system
 	credits = _number(state.get("credits"), 0)
 	parts = _number(state.get("parts"), 0)
-	unlocked = _indices(state.get("unlocked"), WEAPON_PRICES.size())
+	unlocked = _indices(state.get("unlocked"), Catalog.ORDINARY.size())
 	if 0 not in unlocked:
 		unlocked.append(0)
 	if 1 not in unlocked:
 		unlocked.append(1)
-	var saved_slots := _indices(state.get("slots"), WEAPON_PRICES.size())
+	var saved_slots := _indices(state.get("slots"), Catalog.ORDINARY.size())
 	if saved_slots.size() == 2 and saved_slots[0] in unlocked and saved_slots[1] in unlocked:
 		slots = saved_slots
 	equipped = mini(1, _number(state.get("equipped"), 0))
+	debug_weapon = int(state.get("debug_weapon", 0))
 	accepted = _indices(state.get("accepted"), CONTRACTS.size())
 	settled = _indices(state.get("settled"), CONTRACTS.size())
 	var saved_levels: Variant = state.get("levels")

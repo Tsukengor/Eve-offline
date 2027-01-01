@@ -1,0 +1,18 @@
+[gd_resource type="Resource" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://flight/weapon_profile.gd" id="1"]
+[ext_resource type="PackedScene" path="res://flight/kinetic_projectile.tscn" id="2"]
+
+[ext_resource type="Texture2D" path="res://assets/flight/weapons/pellets.png" id="3"]
+
+[resource]
+script = ExtResource("1")
+icon = ExtResource("3")
+projectile = ExtResource("2")
+title = "Грапнель"
+description = "Веер из пяти дробин."
+effect = 2
+price = 175
+damage = 9.0
+cooldown = 0.76
+energy_cost = 17.0

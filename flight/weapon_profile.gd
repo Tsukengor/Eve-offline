@@ -12,9 +12,24 @@ extends Resource
 @export_range(0.0, 45.0, 0.5) var damaged_spread_degrees := 18.0
 
 enum Kind { KINETIC, LASER, MISSILE, EMP, RAIL }
+enum Effect {
+	STANDARD,
+	BURST, PELLETS, RICOCHET, TRACER, SPLASH,
+	HEAT, FORK, MELT, STROBE, REDIRECT,
+	RELOCK, MINE, CLUSTER, SLOW, DRILL,
+	SHIELD_DELAY, JAM, DOUBLE_WAVE, FEEDBACK, REACTOR,
+	THROUGH, FRACTURE, ISOLATE, CHARGE, STOP,
+	ARCHO_HEAT, INNOVATION_PULSE,
+}
+enum Technology { STANDARD, ARCHO, INNOVATIVE }
 
 @export var kind := Kind.KINETIC
 @export var title := "Кинетика"
+@export var effect := Effect.STANDARD
+@export var technology := Technology.STANDARD
+@export var description := ""
+@export var price := 0
+@export var icon: Texture2D
 
 @export_group("Laser")
 @export_range(1, 100, 0.1) var laser_energy_per_second := 42.0

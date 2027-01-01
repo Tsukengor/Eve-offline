@@ -325,6 +325,8 @@ func _draw_enemy(enemy: Voyage.EnemyShip, size: Vector2, allied := false) -> voi
 	if not is_instance_valid(enemy) or enemy.disabled():
 		return
 	var point := _world_point(enemy.position)
+	if enemy.body.marked > 0.0:
+		draw_arc(point, 30.0, 0.0, TAU, 30, Color("#f3cc72"), 1.5, true)
 	if enemy.body.fleet_side >= 0:
 		draw_arc(point, 37.0, 0, TAU, 28, Voyage.FLEET_COLORS[enemy.body.fleet_side], 1.5, true)
 	if allied:
@@ -354,6 +356,7 @@ func _draw_enemy(enemy: Voyage.EnemyShip, size: Vector2, allied := false) -> voi
 		if enemy.flash_remaining > 0.0 and enemy.weapon != null:
 			for mount in enemy.weapon.mounts:
 				_sprite(MUZZLE_FLASH, mount, 19.0, Color(1, 0.7, 0.5, enemy.flash_remaining / Voyage.FLASH_SECONDS))
+		_draw_weapon_mount(enemy.weapon, enemy.body, paint, enemy.deck.module_online(enemy.deck.weapons_tile))
 		draw_set_transform(Vector2.ZERO)
 		_draw_shield(enemy.body)
 		if enemy.deck.teleport_flash > 0.0:
@@ -490,9 +493,13 @@ func _draw_station_bearing(size: Vector2, station: Vector2, label: String, color
 func _draw_projectiles(size: Vector2) -> void:
 	var visible_area := Rect2(Vector2.ZERO, size).grow(24)
 	for projectile in voyage.projectiles:
+		if projectile.launch_delay > 0.0:
+			continue
 		var point := _world_point(projectile.position)
 		match projectile.profile.kind:
 			Profile.Kind.LASER:
+				if projectile.profile.effect == Profile.Effect.STROBE and fmod(projectile.pulse_age, 0.5) >= 0.25:
+					continue
 				var direction := Vector2.from_angle(projectile.angle)
 				var viewport_length := point.distance_to(size * 0.5) + size.length() * 0.5 + 8.0
 				var finish := point + direction * viewport_length
@@ -501,8 +508,17 @@ func _draw_projectiles(size: Vector2) -> void:
 					if point.distance_to(impact) <= viewport_length:
 						finish = impact
 						_sprite(LASER_BEAM, impact, 8.0)
-				draw_line(point, finish, Color("#b266ed"), 3.0, true)
+				var color := Color("#b266ed")
+				if projectile.profile.technology == Profile.Technology.ARCHO:
+					color = Color("#ffc965")
+				elif projectile.profile.technology == Profile.Technology.INNOVATIVE:
+					color = Color("#83d6f9")
+				draw_line(point, finish, color, 3.0, true)
 				draw_line(point, finish, Color("#f8dfff"), 1.0, true)
+				if projectile.profile.effect == Profile.Effect.FORK:
+					var fork := _world_point(projectile.fork_end) if projectile.fork_blocked else point + direction.rotated(0.17) * viewport_length
+					draw_line(point, fork, color, 2.0, true)
+					draw_line(point, fork, Color("#f8dfff"), 1.0, true)
 			Profile.Kind.EMP:
 				_draw_emp_wave(projectile, point)
 			Profile.Kind.RAIL:
@@ -585,9 +601,26 @@ func _draw_ship() -> void:
 	draw_set_transform(hull_center, body.heading + PI * 0.5,
 		Vector2(lerpf(1.0, 0.33, stretch), lerpf(1.0, 4.5, stretch)))
 	_sprite(SHIP, Vector2.ZERO, 60, tint)
+	if stretch == 0.0:
+		_draw_weapon_mount(voyage.weapon, body, tint, voyage.deck.module_online(voyage.deck.weapons_tile), voyage.weapon_charge())
 	draw_set_transform(Vector2.ZERO)
 	if stretch == 0.0:
 		_draw_shield(body)
+
+
+func _draw_weapon_mount(profile: Profile, body: Voyage.Physics.Body, tint: Color, online: bool, charge := 0.0) -> void:
+	if profile == null or profile.icon == null:
+		return
+	var fired := smoothstep(0.64, 0.8, body.firing) if online else 0.0
+	var recoil := fired * 3.0 if profile.kind != Profile.Kind.LASER else 0.0
+	var mount := body.model.muzzle
+	mount.y += 14.0 + recoil
+	var size := Vector2.ONE * 22.0
+	draw_set_transform(_world_point(body.model.world_point(mount, body.position, body.heading)), body.heading)
+	var paint := tint * Color(0.53, 0.61, 0.70) if not online else tint.lerp(Color(1.0, 0.83, 0.59), fired * 0.55 + charge * 0.20)
+	draw_texture_rect(profile.icon, Rect2(-size * 0.5, size), false, paint)
+	if charge > 0.0:
+		draw_line(Vector2(-5.0, 7.0), Vector2(-5.0 + 10.0 * charge, 7.0), Color("#e8aae5"), 1.0)
 
 
 func _draw_player_defeat(body: Physics.Body) -> void:

@@ -35,6 +35,7 @@ func _test() -> void:
 	_check_arena_fleet_and_relics()
 	_check_missile_fighter_tactics()
 	_check_railgun()
+	_check_weapon_variants()
 	_check_aim_and_inner_shield()
 	_check_fields_and_swarm()
 	_check_ship_effects()
@@ -59,6 +60,12 @@ func _check_fleet_arena() -> void:
 		var at := voyage.ship_position + Vector2(-270.0, -180.0 + index * 90.0)
 		_check(voyage.place_fleet_ship(at, 0, index), "Every conventional weapon has a placeable ship")
 		_check(voyage.enemies.back().weapon == Voyage.TEST_WEAPONS[index], "Placement fits the selected weapon")
+		if index >= Voyage.Catalog.BASE.size():
+			_check(not Voyage.TEST_WEAPONS[index].description.is_empty() and Voyage.TEST_WEAPONS[index].effect != Voyage.WeaponProfile.Effect.STANDARD,
+				"Each new profile has a distinct described mechanic")
+	voyage.clear_test_enemies()
+	for index in Voyage.Catalog.BASE.size():
+		voyage.place_fleet_ship(voyage.ship_position + Vector2(-270.0, -180.0 + index * 90.0), 0, index)
 	_check(not voyage.place_fleet_ship(voyage.enemies[0].position, 1, 0), "Placement rejects a collision with an existing hull")
 	var field: Node2D = game.space.flight_field
 	var ship_position := voyage.enemies[0].position
@@ -673,6 +680,25 @@ func _weapon_fixture(kind: int) -> Voyage:
 	voyage.select_test_weapon(kind)
 	voyage.heading = 0.0
 	return voyage
+
+
+func _check_weapon_variants() -> void:
+	var effects := {}
+	for index in range(Voyage.Catalog.BASE.size(), Voyage.TEST_WEAPONS.size()):
+		var voyage := _weapon_fixture(index)
+		var profile := voyage.weapon
+		_check(profile.icon != null and not effects.has(profile.effect), "Every variant has art and its own effect")
+		effects[profile.effect] = true
+		var target := voyage.add_test_enemy(Voyage.Opponent.DRILL)
+		target.position = voyage.ship_position + Vector2(260, 0)
+		target.heading = PI
+		_check(voyage.fire(), "The variant fires from the arena")
+		for frame in 160:
+			voyage._advance_weapons(TICK)
+	_check(effects.size() == 25, "All five families have five new mechanics")
+	var burst := _weapon_fixture(Voyage.Catalog.BASE.size())
+	burst.fire()
+	_check(burst.projectiles.size() == 3 and burst.projectiles[1].launch_delay > 0.0, "A burst is distributed across three firing times")
 
 
 func _check_laser() -> void:

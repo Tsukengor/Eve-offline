@@ -23,8 +23,18 @@ class Body:
 	var thrust_scale := 1.0
 	var turn_scale := 1.0
 	var active: Dictionary[int, float] = {}
+	var impaired_thrust := 0.0
+	var marked := 0.0
+	var firing := 0.0
 
 	func advance(delta: float, main: float, turn: float, brake: float, damp_spin: bool, assisted_brake := true, velocity_goal := Vector2.ZERO) -> float:
+		if impaired_thrust > 0.0:
+			main *= 0.45
+			turn *= 0.45
+			brake *= 0.45
+		impaired_thrust = move_toward(impaired_thrust, 0.0, delta)
+		marked = move_toward(marked, 0.0, delta)
+		firing = move_toward(firing, 0.0, delta)
 		active.clear()
 		var forces := Vector2.ZERO
 		var torque := 0.0

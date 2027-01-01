@@ -72,24 +72,42 @@ static func begin(shot: Projectile, profile: Profile, shooter: Physics.Body, mou
 		Profile.Kind.MISSILE:
 			shot.remaining = profile.missile_fuse
 			shot.velocity = Vector2.from_angle(angle) * profile.missile_speed
-			var best := INF
-			for target in targets:
-				if _same_side(shot, target) or not target.can_lock() or (target.neutral and (not hostile or target.guarded)):
-					continue
-				var offset := target.body.position - shooter.position
-				var distance := offset.length_squared()
-				if distance < best and absf(angle_difference(shooter.heading, offset.angle())) <= deg_to_rad(profile.missile_lock_angle * 0.5):
-					shot.target_body = target.body
-					best = distance
+			if profile.effect != Profile.Effect.MINE:
+				shot.target_body = _acquire(shot, targets, shooter.position, shooter.heading)
 		Profile.Kind.EMP:
 			shot.remaining = profile.emp_range / profile.emp_speed
 		Profile.Kind.RAIL:
 			shot.velocity = Vector2.from_angle(angle) * profile.rail_speed
 			shot.penetration_left = profile.rail_penetration
+			if profile.effect == Profile.Effect.THROUGH:
+				shot.penetration_left += 6
+
+
+static func _acquire(shot: Projectile, targets: Array[Target], origin: Vector2, bearing: float) -> Physics.Body:
+	var best := INF
+	var selected: Physics.Body
+	for target in targets:
+		if _same_side(shot, target) or not target.can_lock() or (target.neutral and (not shot.hostile or target.guarded)):
+			continue
+		var offset := target.body.position - origin
+		var distance := offset.length_squared()
+		if distance < best and absf(angle_difference(bearing, offset.angle())) <= deg_to_rad(shot.profile.missile_lock_angle * 0.5):
+			selected = target.body
+			best = distance
+	return selected
 
 
 static func tick(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body,
 		wrecks: Array[Physics.Body] = []) -> bool:
+	if shot.launch_delay > 0.0:
+		var wait := minf(shot.launch_delay, delta)
+		shot.launch_delay -= wait
+		delta -= wait
+		if delta <= 0.0:
+			return true
+		shot.position = shot.shooter.model.world_point(shot.mount, shot.shooter.position, shot.shooter.heading)
+		shot.angle = shot.shooter.heading + shot.aim_offset
+		shot.velocity = Vector2.from_angle(shot.angle) * shot.velocity.length()
 	if shot.blast_time > 0.0:
 		shot.blast_time = move_toward(shot.blast_time, 0.0, delta)
 		return shot.blast_time > 0.0
@@ -101,7 +119,13 @@ static func tick(shot: Projectile, delta: float, targets: Array[Target], station
 			shot.channel_time -= step
 			return step > 0.0 and _laser(shot, step, targets, station) and shot.channel_time > 0.0
 		Profile.Kind.EMP:
+			shot.pulse_age += delta
 			_emp(shot, delta, targets)
+			if shot.remaining <= 0.0 and shot.profile.effect == Profile.Effect.DOUBLE_WAVE and not shot.bounced:
+				shot.bounced = true
+				shot.remaining = shot.profile.emp_range / shot.profile.emp_speed
+				shot.reach = 0.0
+				shot.affected.clear()
 		Profile.Kind.RAIL:
 			return _rail(shot, delta, targets, station)
 		_:
@@ -112,6 +136,28 @@ static func tick(shot: Projectile, delta: float, targets: Array[Target], station
 static func _moving_shot(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body,
 		wrecks: Array[Physics.Body]) -> bool:
 	var missile := shot.profile.kind == Profile.Kind.MISSILE
+	var effect := shot.profile.effect
+	shot.pulse_age += delta
+	if shot.attached != null:
+		shot.position = shot.attached.position + shot.attachment.rotated(shot.attached.heading)
+		shot.remaining -= delta
+		if shot.remaining <= 0.0:
+			_explode(shot, targets)
+		return true
+	if effect == Profile.Effect.RELOCK and not shot.guidance_disabled:
+		if not targets.any(func(target: Target) -> bool: return target.body == shot.target_body and not target.disabled()):
+			shot.target_body = _acquire(shot, targets, shot.position, shot.angle)
+	if effect == Profile.Effect.MINE and shot.pulse_age >= 0.7:
+		shot.velocity = Vector2.ZERO
+		if targets.any(func(target: Target) -> bool:
+			return target.body != shot.shooter and not target.disabled() and not _same_side(shot, target) \
+				and _closest_on_outline(shot.position, target.body.outline()).distance_to(shot.position) <= 68.0):
+			_explode(shot, targets)
+			return true
+	if effect == Profile.Effect.CLUSTER and shot.pulse_age >= 0.52 and not shot.bounced:
+		for offset: float in [-0.28, 0.0, 0.28]:
+			shot.pending.append({"offset": offset, "split": true})
+		return false
 	if missile and shot.target_body != null:
 		for target in targets:
 			if target.body != shot.target_body or target.disabled() or target.guarded:
@@ -126,17 +172,47 @@ static func _moving_shot(shot: Projectile, delta: float, targets: Array[Target],
 	if missile and (not hit.is_empty() or shot.remaining <= 0.0):
 		if not hit.is_empty():
 			shot.position = hit.point
+			if effect == Profile.Effect.DRILL and hit.has("target"):
+				shot.attached = hit.target.body
+				shot.attachment = (shot.position - shot.attached.position).rotated(-shot.attached.heading) * 0.98
+				shot.remaining = 0.68
+				return true
 		_explode(shot, targets)
 		return true
 	if not hit.is_empty():
+		if effect == Profile.Effect.RICOCHET and hit.has("normal") and not shot.bounced:
+			shot.velocity = shot.velocity.bounce(hit.normal)
+			shot.position = Vector2(hit.point) + shot.velocity.normalized()
+			shot.bounced = true
+			return true
 		if hit.has("target"):
 			var target: Target = hit.target
 			if hit.field:
 				target.absorb(shot.damage)
 			else:
-				target.strike(shot.damage, shot.breach_chance, shot.crew_damage, _side(target, hit.point, shot.velocity))
+				var side := _side(target, hit.point, shot.velocity)
+				var tile := target.deck._impact_cell(side) if target.deck != null else Deck.INVALID_CELL
+				target.strike(shot.damage, shot.breach_chance, shot.crew_damage, side, tile)
+				if effect == Profile.Effect.TRACER and target.damage_enabled():
+					target.body.marked = 5.0
+				elif effect == Profile.Effect.SPLASH and target.deck != null:
+					_splash_cells(shot, target, tile, side)
 		return false
 	return shot.remaining > 0.0
+
+
+static func _splash_cells(shot: Projectile, target: Target, tile: Vector2i, side: Vector2) -> void:
+	var origin: int = target.deck.hull.room_at.get(tile, -1)
+	var affected := {origin: true}
+	for cell: Vector2i in target.deck.hull.room_at:
+		if target.deck.hull.room_at[cell] != origin:
+			continue
+		for direction: Vector2i in [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]:
+			var neighbor := cell + direction
+			var room: int = target.deck.hull.room_at.get(neighbor, -1)
+			if room >= 0 and not affected.has(room):
+				affected[room] = true
+				target.strike(shot.damage * 0.20, 0.0, shot.crew_damage * 0.2, side, neighbor, false)
 
 
 static func _laser(shot: Projectile, delta: float, targets: Array[Target], station: Physics.Body) -> bool:
@@ -151,7 +227,9 @@ static func _laser(shot: Projectile, delta: float, targets: Array[Target], stati
 	if cost <= 0.0:
 		return false
 	source.power.spend(cost)
+	shot.shooter.firing = 0.8
 	var step := cost / shot.profile.laser_energy_per_second
+	shot.pulse_age += step
 	shot.position = shot.shooter.model.world_point(shot.mount, shot.shooter.position, shot.shooter.heading)
 	shot.angle = shot.shooter.heading + shot.aim_offset
 	var forward := Vector2.from_angle(shot.angle)
@@ -163,6 +241,9 @@ static func _laser(shot: Projectile, delta: float, targets: Array[Target], stati
 			extent = _beam_extent(shot.position, forward, target.body.outline(), extent)
 			if target.has_field():
 				extent = maxf(extent, (target.body.position - shot.position).dot(forward) + target.body.shield_radius() + 1.0)
+	if shot.profile.effect == Profile.Effect.FORK:
+		shot.angle -= 0.085
+		forward = Vector2.from_angle(shot.angle)
 	var hit := _trace(shot, shot.position, shot.position + forward * extent, targets, station)
 	shot.beam_blocked = not hit.is_empty()
 	if shot.beam_blocked:
@@ -171,8 +252,23 @@ static func _laser(shot: Projectile, delta: float, targets: Array[Target], stati
 	shot.beam_tick_elapsed += step
 	var ticks := floori((shot.beam_tick_elapsed + 0.000001) / interval)
 	shot.beam_tick_elapsed = maxf(0.0, shot.beam_tick_elapsed - ticks * interval)
+	if shot.profile.effect == Profile.Effect.FORK:
+		var fork := Vector2.from_angle(shot.angle + 0.17)
+		var second := _trace(shot, shot.position, shot.position + fork * extent, targets, station)
+		shot.fork_blocked = not second.is_empty()
+		if shot.fork_blocked:
+			shot.fork_end = second.point
+		if ticks > 0 and second.has("target"):
+			var other: Target = second.target
+			var amount := shot.damage * ticks * interval * 0.55
+			if second.field:
+				other.absorb(amount * 0.25)
+			else:
+				other.strike(amount, 0.0, shot.crew_damage * ticks * interval * 0.55,
+					_side(other, second.point, fork), Deck.INVALID_CELL, false)
 	if not hit.has("target"):
 		shot.contact_body = null
+		shot.contact_time = 0.0
 		return source.power.energy > 0.0
 	var target: Target = hit.target
 	var side := _side(target, hit.point, forward)
@@ -183,14 +279,40 @@ static func _laser(shot: Projectile, delta: float, targets: Array[Target], stati
 		shot.contact_body = target.body
 		shot.contact_field = hit.field
 		shot.contact_tile = target.deck._impact_cell(side) if target.deck != null and not hit.field else Deck.INVALID_CELL
+		shot.contact_time = 0.0
 	var chance := 1.0 - pow(1.0 - shot.breach_chance, interval)
+	var effect := shot.profile.effect
 	for tick_index in range(ticks):
+		var before := shot.contact_time
+		shot.contact_time += interval
+		var strength := 1.0
+		match effect:
+			Profile.Effect.HEAT: strength += minf(1.0, shot.contact_time * 0.75)
+			Profile.Effect.FORK: strength = 0.55
+			Profile.Effect.STROBE: strength = 1.4 if fmod(shot.pulse_age - (ticks - tick_index - 1) * interval, 0.5) < 0.25 else 0.0
+			Profile.Effect.INNOVATION_PULSE:
+				if not hit.field and floori(before / 0.75) < floori(shot.contact_time / 0.75):
+					strength = 3.0
+		if strength <= 0.0:
+			continue
 		if hit.field:
 			if target.body.shield.active():
-				target.absorb(shot.damage * interval * 0.25)
+				target.absorb(shot.damage * interval * 0.25 * strength)
 		else:
-			target.strike(shot.damage * interval, chance, shot.crew_damage * interval, side, shot.contact_tile,
+			target.strike(shot.damage * interval * strength, chance, shot.crew_damage * interval * strength, side, shot.contact_tile,
 				new_contact and tick_index == 0)
+			if effect == Profile.Effect.REDIRECT and target.drone != null and target.disabled():
+				var next := _acquire(shot, targets, shot.position, shot.angle)
+				if next != null:
+					shot.aim_offset = clampf(angle_difference(shot.shooter.heading, shot.position.angle_to_point(next.position)), -0.22, 0.22)
+				break
+			if target.deck != null and shot.contact_time >= 0.5:
+				if effect == Profile.Effect.ARCHO_HEAT:
+					target.deck.heat_cell(shot.contact_tile)
+				elif effect == Profile.Effect.MELT:
+					for module in target.deck.module_cells:
+						if target.deck.hull.room_at[module] == target.deck.hull.room_at.get(shot.contact_tile, -1):
+							target.deck.disable_module(module, 0.9)
 	return source.power.energy > 0.0
 
 
@@ -218,6 +340,8 @@ static func _explode(shot: Projectile, targets: Array[Target]) -> void:
 		var strength := 1.0 - distance / shot.profile.missile_blast_radius
 		var side := _side(target, nearest, shot.velocity)
 		target.strike(shot.damage * strength, shot.breach_chance * strength, shot.crew_damage * strength, side)
+		if shot.profile.effect == Profile.Effect.SLOW and target.damage_enabled():
+			target.body.impaired_thrust = maxf(target.body.impaired_thrust, 4.0 * strength)
 
 
 static func jam_missiles(pulse: Projectile, delta: float, projectiles: Array[Projectile]) -> void:
@@ -257,10 +381,19 @@ static func _emp(shot: Projectile, delta: float, targets: Array[Target]) -> void
 			continue
 		if shielded:
 			target.body.shield.suppress()
+			if shot.profile.effect == Profile.Effect.SHIELD_DELAY:
+				target.body.shield.emp_time += 3.0
 		elif target.deck != null:
-			target.deck.apply_emp(shot.profile.emp_energy_drain * strength, shot.profile.emp_disable_duration * strength,
+			var drain := shot.profile.emp_energy_drain * strength
+			if shot.profile.effect == Profile.Effect.FEEDBACK and (not target.body.active.is_empty() or target.body.firing > 0.0):
+				drain *= 1.7
+			target.deck.apply_emp(drain, shot.profile.emp_disable_duration * strength,
 				ceili(shot.profile.emp_systems * strength), _side(target, closest, Vector2.from_angle(shot.angle)),
 				shot.profile.emp_recovery_suppression * strength)
+			if shot.profile.effect == Profile.Effect.JAM:
+				target.deck.computer_outage = maxf(target.deck.computer_outage, 8.0 * strength)
+			elif shot.profile.effect == Profile.Effect.REACTOR:
+				target.deck.disable_module(target.deck.reactor_tile, 5.0 * strength)
 		else:
 			target.apply_uncrewed_emp(shot.profile.emp_disable_duration * strength)
 
@@ -304,6 +437,7 @@ static func _rail(shot: Projectile, delta: float, targets: Array[Target], statio
 	var station_hit: Variant = Physics.segment_hit(start, finish, station.outline()) if station != null else null
 	if station_hit != null:
 		finish = station_hit
+	var effect := shot.profile.effect
 	var crossings: Array[Dictionary] = []
 	for target in targets:
 		if (_same_side(shot, target) and not target.neutral) or target.disabled():
@@ -329,6 +463,7 @@ static func _rail(shot: Projectile, delta: float, targets: Array[Target], statio
 		if crossing.get("field", false):
 			if target.body.shield.charge >= target.body.shield.capacity * 0.5:
 				target.absorb(shot.damage)
+				_finish_rail(shot)
 				return false
 			target.absorb(target.body.shield.capacity)
 			continue
@@ -339,12 +474,32 @@ static func _rail(shot: Projectile, delta: float, targets: Array[Target], statio
 		visited[room] = true
 		var side := _side(target, start, shot.velocity)
 		target.strike(shot.damage, shot.breach_chance, shot.crew_damage, side, crossing.tile)
+		if target.deck != null:
+			if effect == Profile.Effect.FRACTURE:
+				shot.final_target = target
+				shot.final_tile = crossing.tile
+				shot.final_side = side
+			elif effect == Profile.Effect.ISOLATE and not shot.bounced:
+				shot.bounced = true
+				for module in target.deck.module_cells:
+					if target.deck.hull.room_at[module] == room:
+						target.deck.disable_module(module, 3.0)
 		shot.penetration_left -= 1
 		if shot.penetration_left <= 0:
+			_finish_rail(shot)
 			return false
-		shot.damage *= shot.profile.rail_retention
-		shot.crew_damage *= shot.profile.rail_retention
-	return station_hit == null and shot.remaining > 0.0
+		var retention := 0.88 if effect == Profile.Effect.THROUGH else shot.profile.rail_retention
+		shot.damage *= retention
+		shot.crew_damage *= retention
+	var active := station_hit == null and shot.remaining > 0.0
+	if not active:
+		_finish_rail(shot)
+	return active
+
+
+static func _finish_rail(shot: Projectile) -> void:
+	if shot.final_target != null and not shot.final_target.disabled():
+		shot.final_target.strike(0.1, 1.0, 0.0, shot.final_side, shot.final_tile, false)
 
 
 static func _rail_cells(target: Target, entry: Vector2, end: Vector2, start: Vector2,
@@ -392,12 +547,13 @@ static func _trace(shot: Projectile, start: Vector2, finish: Vector2, targets: A
 		if point != null:
 			best = start.distance_squared_to(point)
 			result = {"point": point}
-	if friendly:
+	if friendly or shot.profile.effect == Profile.Effect.RICOCHET:
 		for wreck in wrecks:
-			var point: Variant = Physics.segment_hit(start, finish, wreck.outline())
+			var outline := wreck.outline()
+			var point: Variant = Physics.segment_hit(start, finish, outline)
 			if point != null and start.distance_squared_to(point) < best:
 				best = start.distance_squared_to(point)
-				result = {"point": point}
+				result = {"point": point, "normal": _outline_normal(point, outline)}
 	for target in targets:
 		if target.body == shot.shooter or target.disabled() or (not friendly and _same_side(shot, target) and not target.neutral):
 			continue
@@ -407,6 +563,19 @@ static func _trace(shot: Projectile, start: Vector2, finish: Vector2, targets: A
 			best = start.distance_squared_to(point)
 			result = {"point": point, "target": target, "field": shield != null}
 	return result
+
+
+static func _outline_normal(point: Vector2, outline: PackedVector2Array) -> Vector2:
+	var best := INF
+	var normal := Vector2.ZERO
+	for index in outline.size():
+		var a := outline[index]
+		var b := outline[(index + 1) % outline.size()]
+		var distance := point.distance_squared_to(Geometry2D.get_closest_point_to_segment(point, a, b))
+		if distance < best:
+			best = distance
+			normal = (b - a).orthogonal().normalized()
+	return normal
 
 
 static func _field_entry(start: Vector2, finish: Vector2, body: Physics.Body) -> Variant:

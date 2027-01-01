@@ -222,6 +222,7 @@ var emp_timers: Dictionary[int, float] = {}
 var emp_recovery_time := 0.0
 var _emp_recovery_loss := 0.0
 var computer_outage := 0.0
+var _heated_cells: Dictionary[Vector2i, float] = {}
 var electronics_burned := false
 var firewall := 0.0
 var hack_cooldown := 0.0
@@ -347,6 +348,7 @@ func reset(for_flight := false) -> void:
 		doors[edge].automatic = edge not in hatches
 	alerts.clear()
 	emp_timers.clear()
+	_heated_cells.clear()
 	emp_recovery_time = 0.0
 	_emp_recovery_loss = 0.0
 	power.energy = ShipPower.CAPACITY
@@ -584,6 +586,27 @@ func module_online(tile: Vector2i) -> bool:
 
 func emp_time(tile: Vector2i) -> float:
 	return emp_timers.get(hull.room_at.get(tile, -1), 0.0)
+
+
+func disable_module(tile: Vector2i, duration: float) -> void:
+	if tile in module_cells and damage_enabled:
+		emp_timers[hull.room_at[tile]] = maxf(emp_time(tile), duration)
+
+
+func heat_cell(tile: Vector2i) -> void:
+	if tile != INVALID_CELL and damage_enabled:
+		_heated_cells[tile] = 1.8
+
+
+func _advance_heat(delta: float) -> void:
+	for tile in _heated_cells.keys():
+		var remaining: float = _heated_cells[tile]
+		if disabled() or remaining <= delta:
+			_heated_cells.erase(tile)
+		else:
+			_heated_cells[tile] = remaining - delta
+		if not disabled():
+			apply_hit(9.0 * minf(delta, remaining), 0.0, 0.0, Vector2.ZERO, tile, false)
 
 
 func apply_emp(drain: float, duration: float, count: int, side: Vector2, recovery_loss := 0.0) -> void:
@@ -1195,7 +1218,8 @@ func _physics_process(delta: float) -> void:
 		if member.health <= 0.0 and member.down_time < 1.0:
 			member.down_time = minf(1.0, member.down_time + delta)
 			falling = true
-	var updated := falling or not _transits.is_empty() or not alerts.is_empty() or not emp_timers.is_empty() or emp_recovery_time > 0.0
+	var updated := falling or not _transits.is_empty() or not alerts.is_empty() or not emp_timers.is_empty() or emp_recovery_time > 0.0 or not _heated_cells.is_empty()
+	_advance_heat(delta)
 	for room in emp_timers.keys():
 		emp_timers[room] -= delta
 		if emp_timers[room] <= 0.0:

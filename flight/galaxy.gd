@@ -4,6 +4,7 @@ const Traffic = preload("res://flight/galaxy_traffic.gd")
 const CloakedDerelict = preload("res://flight/cloaked_derelict.gd")
 const Expeditions = preload("res://flight/expeditions.gd")
 const Economy = preload("res://flight/galaxy_economy.gd")
+const Catalog = preload("res://flight/weapon_catalog.gd")
 const Politics = preload("res://flight/galaxy_politics.gd")
 
 const FORM_NAMES := ["Спираль", "Млечный Путь", "Круговой кластер"]
@@ -331,7 +332,58 @@ func weapons_for_sale(system: int) -> Array[int]:
 	var offers: Array[int] = []
 	for index in tier + 1:
 		offers.append(1 + (index + rotation) % 4)
+	var variant := posmod(hash([seed_text, system, "variants"]), Catalog.VARIANTS.size())
+	for index in tier + 1:
+		offers.append(Catalog.BASE.size() + (variant + index * 7) % Catalog.VARIANTS.size())
 	return offers
+
+
+func quest_labs() -> PackedInt32Array:
+	var result := PackedInt32Array()
+	for sector in expeditions.labs:
+		if valid_system(sector) and systems[sector].owner >= 0 and not station_destroyed(sector):
+			result.append(sector)
+	if not result.is_empty():
+		return result
+	for sector in systems.size():
+		if systems[sector].owner >= 0 and not systems[sector].station.is_empty() and not station_destroyed(sector):
+			result.append(sector)
+	return result
+
+
+func quest_lab() -> int:
+	var labs := quest_labs()
+	if derelict.lab in labs and standing(systems[derelict.lab].owner) >= Standing.NEUTRAL:
+		return derelict.lab
+	for sector in labs:
+		if standing(systems[sector].owner) >= Standing.NEUTRAL:
+			return sector
+	return labs[0] if not labs.is_empty() else -1
+
+
+func derelict_supply_port(origin: int) -> int:
+	var seen := {origin: true}
+	var frontier := PackedInt32Array([origin])
+	while not frontier.is_empty():
+		var next := PackedInt32Array()
+		var best := -1
+		var distance := INF
+		for sector in frontier:
+			for neighbor in _links[sector]:
+				if seen.has(neighbor):
+					continue
+				seen[neighbor] = true
+				next.append(neighbor)
+				if systems[neighbor].station.is_empty() or station_destroyed(neighbor) or standing(systems[neighbor].owner) < Standing.NEUTRAL:
+					continue
+				var separation: float = systems[neighbor].map.distance_squared_to(systems[origin].map)
+				if separation < distance:
+					best = neighbor
+					distance = separation
+		if best >= 0:
+			return best
+		frontier = next
+	return -1
 
 
 func cost(source: int, destination: int) -> int:
@@ -378,6 +430,7 @@ func unit_price(owner: int, service: int) -> int:
 
 func advance_day(local_system := -1) -> void:
 	day += 1
+	derelict.advance(self)
 	politics.advance(self)
 	credits += economy.advance(day, seed_text, systems, itinerary, local_system)
 

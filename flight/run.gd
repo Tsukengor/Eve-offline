@@ -112,10 +112,20 @@ var _hack_was_paused := false
 var _slow_motion := false
 var _threat_announced := false
 var _threat_system := -1
+var _debug_console: Control
 @onready var _bindings = get_node("/root/GameSettings")
 
 
 func _ready() -> void:
+	if "--debug-console" in OS.get_cmdline_user_args():
+		var console = preload("res://ui/debug_console.gd").new()
+		console.voyage = voyage
+		console.position = Vector2(135, 120)
+		console.size = Vector2(850, 470)
+		console.z_index = 100
+		console.add_theme_stylebox_override("panel", _overlay_style())
+		_debug_console = console
+		add_child(_debug_console)
 	_ship_hud = ShipHud.new()
 	_ship_hud.voyage = voyage
 	_ship_hud.z_index = 2
@@ -133,9 +143,11 @@ func _ready() -> void:
 	_weapon_select.size = Vector2(288, 34)
 	_weapon_select.focus_mode = Control.FOCUS_NONE
 	for profile in Voyage.TEST_WEAPONS:
-		_weapon_select.add_item(profile.title)
+		_weapon_select.add_icon_item(profile.icon, profile.title)
+		_weapon_select.get_popup().set_item_tooltip(_weapon_select.item_count - 1, profile.description)
 	for title in Voyage.Relics.TITLES:
 		_weapon_select.add_item(title)
+	_weapon_select.add_icon_item(Voyage.Catalog.ARCHO.icon, Voyage.Catalog.ARCHO.title)
 	_weapon_select.item_selected.connect(voyage.select_test_weapon)
 	add_child(_weapon_select)
 	_build_test_panel()
@@ -1466,6 +1478,15 @@ func _reset() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if is_instance_valid(_debug_console):
+		var toggled: bool = event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F10
+		var closing: bool = _debug_console.visible and event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE
+		if toggled or closing:
+			_debug_console.call("toggle")
+			get_viewport().set_input_as_handled()
+			return
+		if _debug_console.visible:
+			return
 	if is_instance_valid(_settings_overlay) and _settings_overlay.is_binding_key():
 		return
 	if voyage.fleet_arena and _fleet_camera_dragging:
@@ -1554,6 +1575,8 @@ func _pan_fleet_camera(delta: Vector2) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if is_instance_valid(_debug_console) and _debug_console.visible:
+		return
 	var pressed: bool = (event is InputEventKey and event.pressed and not event.echo) or (event is InputEventMouseButton and event.pressed)
 	if voyage.fleet_arena:
 		if event is InputEventPanGesture and _fleet_camera_available() and not _over_interface():

@@ -195,21 +195,32 @@ func _build_workshop() -> void:
 		picker.custom_minimum_size = Vector2(250, 34)
 		for index in Voyage.TEST_WEAPONS.size():
 			if index in save.unlocked:
-				picker.add_item(Voyage.TEST_WEAPONS[index].title, index)
+				var profile = Voyage.TEST_WEAPONS[index]
+				picker.add_icon_item(profile.icon, profile.title, index)
+				picker.get_popup().set_item_tooltip(picker.item_count - 1, profile.description)
 				if index == save.slots[slot]:
 					picker.select(picker.item_count - 1)
 		picker.item_selected.connect(func(item: int) -> void:
 			_perform(voyage.mount_weapon.bind(slot, picker.get_item_id(item))))
 		row.add_child(picker)
-	for index in Adventure.WEAPON_PRICES.size():
+	for index in Adventure.Catalog.ORDINARY.size():
 		if index in save.unlocked:
 			continue
 		var row := HBoxContainer.new()
 		_body.add_child(row)
-		var label := _line(Voyage.TEST_WEAPONS[index].title, 17)
+		var profile = Voyage.TEST_WEAPONS[index]
+		if profile.icon != null:
+			var icon := TextureRect.new()
+			icon.texture = profile.icon
+			icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			icon.custom_minimum_size = Vector2(32, 32)
+			row.add_child(icon)
+		var label := _line(profile.title, 17)
+		label.tooltip_text = profile.description
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(label)
-		var price: int = Adventure.WEAPON_PRICES[index]
+		var price: int = Adventure.Catalog.price(index)
 		_button(row, "Купить за %d \uE000" % price, _perform.bind(voyage.purchase_weapon.bind(index)), save.credits >= price)
 
 

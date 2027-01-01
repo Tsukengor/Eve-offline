@@ -1,0 +1,22 @@
+[gd_resource type="Resource" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://flight/weapon_profile.gd" id="1"]
+[ext_resource type="PackedScene" path="res://flight/kinetic_projectile.tscn" id="2"]
+
+[ext_resource type="Texture2D" path="res://assets/flight/weapons/through.png" id="3"]
+
+[resource]
+script = ExtResource("1")
+icon = ExtResource("3")
+projectile = ExtResource("2")
+kind = 4
+cooldown = 3.1
+damage = 38.0
+crew_damage = 12.0
+breach_chance = 0.3
+energy_cost = 46.0
+title = "Сквозняк"
+description = "Сохраняет больше урона для второго корабля."
+effect = 21
+price = 230
+rail_penetration = 8

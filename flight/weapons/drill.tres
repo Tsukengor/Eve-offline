@@ -1,0 +1,21 @@
+[gd_resource type="Resource" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://flight/weapon_profile.gd" id="1"]
+[ext_resource type="PackedScene" path="res://flight/kinetic_projectile.tscn" id="2"]
+
+[ext_resource type="Texture2D" path="res://assets/flight/weapons/drill.png" id="3"]
+
+[resource]
+script = ExtResource("1")
+icon = ExtResource("3")
+projectile = ExtResource("2")
+kind = 2
+cooldown = 2.0
+damage = 59.0
+crew_damage = 24.0
+breach_chance = 0.4
+energy_cost = 26.0
+title = "Буровая"
+description = "Крепится к корпусу и взрывается с задержкой."
+effect = 15
+price = 240
