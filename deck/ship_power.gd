@@ -5,10 +5,14 @@ const RECHARGE := 10.0
 const OPERATOR_BONUS := 1.5
 const LOW_ENERGY := 12.0
 
-var energy := CAPACITY
+var unlimited := false
+var energy := CAPACITY:
+	get: return CAPACITY if unlimited else energy
 
 
 func recharge(delta: float, rate: float) -> bool:
+	if unlimited:
+		return false
 	var next := minf(CAPACITY, energy + delta * rate)
 	if next == energy:
 		return false
@@ -17,18 +21,19 @@ func recharge(delta: float, rate: float) -> bool:
 
 
 func can_spend(cost: float) -> bool:
-	return energy >= cost
+	return unlimited or energy >= cost
 
 
 func spend(cost: float) -> bool:
 	if not can_spend(cost):
 		return false
-	energy -= cost
+	if not unlimited:
+		energy -= cost
 	return true
 
 
 func supply_thrusters(request: float) -> float:
-	if request <= 0.0:
+	if unlimited or request <= 0.0:
 		return 1.0
 	var fraction := minf(1.0, minf(energy / LOW_ENERGY, energy / request))
 	energy = maxf(0.0, energy - request * fraction)

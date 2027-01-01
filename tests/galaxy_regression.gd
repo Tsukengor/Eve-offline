@@ -159,9 +159,31 @@ func _test_research_services() -> void:
 	var voyage := run.voyage
 	voyage.start_galaxy(world)
 	var stages := Galaxy.CloakedDerelict.Stage
-	world.derelict.stage = stages.DELIVER_WEAPON
+	voyage.current_system = world.derelict.system
+	voyage._spawn_ship()
+	voyage.ship_position = voyage.derelict_position()
+	var engineer: Voyage.DeckSimulation.CrewMember
+	for member in voyage.deck.crew:
+		if member.specialty == Voyage.DeckSimulation.ENGINEER:
+			engineer = member
+			break
+	var boarded := voyage.board_derelict([engineer])
+	_check(boarded, "The engineer boards the derelict")
+	if not boarded:
+		run.free()
+		return
+	var secured := voyage.remove_derelict_weapon(engineer)
+	var lab := world.derelict.lab
+	_check(world.derelict.stage == stages.DELIVER_WEAPON and lab in world.quest_labs()
+		and secured.contains(world.systems[lab].name), "Recovering the weapon immediately assigns and names a lab")
+	var legacy := Galaxy.slots(world.party)[0].duplicate(true)
+	legacy.derelict.lab = -1
+	var migrated := Galaxy.new()
+	migrated.restore_world(legacy)
+	_check(migrated.derelict.lab == lab, "Loading a delivery in progress repairs the missing lab")
+	voyage.current_system = 0
+	voyage._moor_at_checkpoint()
 	_check(not voyage.can_deliver_derelict_weapon(), "The independent starting lab declines to diagnose")
-	var lab := world.quest_labs()[0]
 	voyage.current_system = lab
 	voyage._moor_at_checkpoint()
 	voyage.deliver_derelict_weapon()
@@ -198,8 +220,50 @@ func _test_research_services() -> void:
 	_check(world.politics.relation(0, 1) == -62, "The console edits diplomatic standings")
 	_check(voyage.save_galaxy() == ERR_UNAUTHORIZED, "Normal saves exclude staged console edits")
 	_check(console.execute("save").contains("сохранено") and not voyage.debug_dirty, "The console persists edits on an explicit command")
+	_test_debug_ship_modes(run, console)
 	console.free()
 	run.free()
+
+
+func _test_debug_ship_modes(run: Run, console: DebugConsole) -> void:
+	var voyage := run.voyage
+	var world := voyage.galaxy
+	var hull := voyage.deck.hull.integrity
+	console.execute("god on")
+	voyage.deck.apply_hit(20.0, 0.0, 10.0)
+	_check(voyage.deck.hull.integrity == hull, "God mode protects the player's hull")
+	console.execute("god off")
+	voyage.deck.apply_hit(5.0, 0.0)
+	_check(voyage.deck.hull.integrity < hull, "Disabling god mode restores damage")
+	var enemy := voyage._spawn_enemy(voyage.ship_position + Vector2(350, 0), Voyage.Opponent.FIGHTER)
+	enemy.deck.power.energy = 0.0
+	voyage.deck.power.energy = 0.0
+	voyage.body.shield.charge = 0.0
+	console.execute("god on")
+	console.execute("infinite energy on")
+	console.execute("infinite shield on")
+	voyage.body.shield.suppress()
+	voyage.body.shield.absorb(1000.0)
+	voyage.body.shield.advance(TICK, false)
+	_check(voyage.body.shield.active() and voyage.body.shield.charge == voyage.body.shield.capacity
+		and voyage.body.shield.emp_time == 0.0, "Infinite shielding works without an operator and through EMP")
+	_check(voyage.deck.power.spend(1000.0) and voyage.deck.power.supply_thrusters(1000.0) == 1.0
+		and voyage.deck.power.energy == voyage.deck.power.CAPACITY and not enemy.deck.power.can_spend(1.0),
+		"Unlimited power applies only to the player's ship")
+	enemy.queue_free()
+	voyage.fuel = 0
+	var destination := world._links[voyage.current_system][0]
+	run.space.plotted = PackedInt32Array([destination])
+	_check(not run.space.can_depart(), "The map refuses an unaffordable jump")
+	console.execute("infinite fuel on")
+	_check(voyage.request_jump(destination, run.space.plotted), "The route accepts an unlimited fuel budget")
+	voyage._clear_jump()
+	_check(run.space.can_depart() and voyage.jump(destination) and voyage.fuel == 0, "Infinite fuel unlocks and pays for the jump")
+	var checkpoint := Galaxy.slots(world.party)[0]
+	voyage.start_galaxy(world, checkpoint.ship)
+	_check(not voyage.debug_invulnerable and not voyage.debug_unlimited_fuel and not voyage.deck.power.unlimited
+		and not voyage.body.shield.unlimited and voyage.deck.damage_enabled and not voyage.debug_dirty,
+		"Temporary console modes reset when a party is loaded")
 
 
 func _test_save_removal() -> void:

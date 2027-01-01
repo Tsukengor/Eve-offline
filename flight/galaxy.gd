@@ -361,7 +361,34 @@ func quest_lab() -> int:
 	return labs[0] if not labs.is_empty() else -1
 
 
+func assign_derelict_lab(origin: int) -> void:
+	if derelict.stage != CloakedDerelict.Stage.DELIVER_WEAPON:
+		return
+	var labs := quest_labs()
+	if derelict.lab in labs and standing(systems[derelict.lab].owner) >= Standing.NEUTRAL:
+		return
+	var accessible := PackedInt32Array()
+	for sector in labs:
+		if standing(systems[sector].owner) >= Standing.NEUTRAL:
+			accessible.append(sector)
+	var nearest := _nearest_reachable(origin, accessible)
+	derelict.lab = nearest if nearest >= 0 else quest_lab()
+
+
 func derelict_supply_port(origin: int) -> int:
+	var candidates := PackedInt32Array()
+	for sector in systems.size():
+		if sector != origin and not systems[sector].station.is_empty() and not station_destroyed(sector) \
+				and standing(systems[sector].owner) >= Standing.NEUTRAL:
+			candidates.append(sector)
+	return _nearest_reachable(origin, candidates)
+
+
+func _nearest_reachable(origin: int, candidates: PackedInt32Array) -> int:
+	if not valid_system(origin) or candidates.is_empty():
+		return -1
+	if origin in candidates:
+		return origin
 	var seen := {origin: true}
 	var frontier := PackedInt32Array([origin])
 	while not frontier.is_empty():
@@ -374,7 +401,7 @@ func derelict_supply_port(origin: int) -> int:
 					continue
 				seen[neighbor] = true
 				next.append(neighbor)
-				if systems[neighbor].station.is_empty() or station_destroyed(neighbor) or standing(systems[neighbor].owner) < Standing.NEUTRAL:
+				if neighbor not in candidates:
 					continue
 				var separation: float = systems[neighbor].map.distance_squared_to(systems[origin].map)
 				if separation < distance:
@@ -432,6 +459,7 @@ func advance_day(local_system := -1) -> void:
 	day += 1
 	derelict.advance(self)
 	politics.advance(self)
+	assign_derelict_lab(local_system)
 	credits += economy.advance(day, seed_text, systems, itinerary, local_system)
 
 
@@ -667,6 +695,7 @@ func restore_world(data: Dictionary) -> void:
 	if not data.has("politics"):
 		_designate_forts()
 	politics.initialize(self, data.get("politics", {}))
+	assign_derelict_lab(data.get("ship", {}).get("system", derelict.system))
 	economy.restore_routes(itinerary, day)
 
 

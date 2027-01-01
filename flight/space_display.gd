@@ -67,7 +67,7 @@ func select_system(index: int) -> void:
 func can_depart() -> bool:
 	if plotted.is_empty() or not voyage.jump_blocker(plotted[0]).is_empty():
 		return false
-	return voyage.galaxy == null or voyage.galaxy.itinerary_cost(voyage.current_system, plotted) <= voyage.fuel
+	return voyage.galaxy == null or voyage.can_afford_fuel(voyage.galaxy.itinerary_cost(voyage.current_system, plotted))
 
 
 func change_map_zoom(step: int, anchor := GALAXY_FIELD.get_center()) -> void:
@@ -342,7 +342,8 @@ static func clip_map_segment(start: Vector2, finish: Vector2) -> PackedVector2Ar
 
 
 func _jump_radius() -> float:
-	return minf(Voyage.Galaxy.RANGE, voyage.fuel * Voyage.Galaxy.FUEL_DISTANCE) * _galaxy_scale()
+	var radius := Voyage.Galaxy.RANGE if voyage.debug_unlimited_fuel else minf(Voyage.Galaxy.RANGE, voyage.fuel * Voyage.Galaxy.FUEL_DISTANCE)
+	return radius * _galaxy_scale()
 
 
 func _draw_jump_range(center: Vector2) -> void:
@@ -411,7 +412,7 @@ func _draw_galaxy() -> void:
 		var extent := 15.0 if active else (10.0 if visited else 7.0)
 		if active:
 			draw_arc(at, 10.0, 0, TAU, 28, ACCENT if index == current else TEXT, 1.2, true)
-		elif world.cost(current, index) > 0 and world.cost(current, index) <= voyage.fuel:
+		elif world.cost(current, index) > 0 and voyage.can_afford_fuel(world.cost(current, index)):
 			draw_circle(at, 5.0, Color(tint, 0.45), false, 1.0, true)
 		_draw_sprite(STARS[star.star], at, extent, tint.lightened(0.18))
 		if world.politics.campaigns.has(index):
@@ -426,7 +427,7 @@ func _draw_galaxy() -> void:
 
 
 func _draw_galaxy_info() -> void:
-	_text("Топливо %d/%d · день %d" % [voyage.fuel, voyage.fuel_capacity(), voyage.galaxy.day], Vector2(21, 635), 15)
+	_text("Топливо %s · день %d" % [voyage.fuel_status(), voyage.galaxy.day], Vector2(21, 635), 15)
 	_text("Два пальца / перетаскивание — обзор   ·   Щипок / Ctrl + прокрутка — масштаб",
 		Vector2(21, 655), 14, TEXT)
 	_draw_galaxy_labels()
@@ -453,7 +454,8 @@ func _draw_galaxy_info() -> void:
 	if index == voyage.current_system:
 		lines.append("Текущая система")
 	elif cost > 0:
-		lines.append("Прыжок · %d топлива из %d" % [cost, voyage.fuel])
+		var budget := "∞" if voyage.debug_unlimited_fuel else str(voyage.fuel)
+		lines.append("Прыжок · %d топлива из %s" % [cost, budget])
 	elif not _hover_route.is_empty():
 		lines.append("Маршрут · %d прыж. · %d топлива" % [_hover_route.size(), world.itinerary_cost(voyage.current_system, _hover_route)])
 	else:
@@ -530,7 +532,7 @@ func _draw_galaxy_labels() -> void:
 
 
 func _draw_ship_metrics(baseline: float) -> void:
-	_metric("Топливо", "%d / %d" % [voyage.fuel, voyage.fuel_capacity()], baseline, TEXT)
+	_metric("Топливо", voyage.fuel_status(), baseline, TEXT)
 
 
 

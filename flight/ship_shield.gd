@@ -6,16 +6,24 @@ const RECHARGE_RATE := 20.0
 const EMP_DURATION := 3.0
 
 var capacity := CAPACITY
-var charge := CAPACITY
+var charge := CAPACITY:
+	get: return capacity if unlimited else charge
 var delay := 0.0
 var emp_time := 0.0
 var collapsed := false
 var pulse := 0.0
 var online := true
+var damage_enabled := true
+var unlimited := false:
+	set(value):
+		unlimited = value
+		if unlimited:
+			reset()
+			online = true
 
 
 func active() -> bool:
-	return online and not collapsed and emp_time <= 0.0
+	return unlimited or (online and not collapsed and emp_time <= 0.0)
 
 
 func reset() -> void:
@@ -27,6 +35,8 @@ func reset() -> void:
 
 
 func advance(delta: float, staffed := true, efficiency := 1.0) -> bool:
+	if unlimited:
+		staffed = true
 	var elapsed := maxf(delay, emp_time)
 	var updated := online != staffed or elapsed > 0.0 or pulse > 0.0 or (staffed and charge < capacity)
 	online = staffed
@@ -41,12 +51,18 @@ func advance(delta: float, staffed := true, efficiency := 1.0) -> bool:
 
 
 func absorb(amount: float) -> void:
+	if not damage_enabled:
+		return
+	pulse = 0.28
+	if unlimited:
+		return
 	charge = maxf(0.0, charge - amount)
 	delay = RECHARGE_DELAY
-	pulse = 0.28
 	collapsed = charge == 0.0
 
 
 func suppress() -> void:
+	if unlimited or not damage_enabled:
+		return
 	absorb(capacity)
 	emp_time = EMP_DURATION

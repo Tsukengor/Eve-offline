@@ -75,8 +75,20 @@ func execute(line: String) -> String:
 	match args[0]:
 		"help":
 			return "weapons · weapon ID · refit thrusters|reactor|shield LEVEL · crew · hire ROLE [RANK] · remove INDEX · preset travel|boarding|combat\n" + \
+				"god on|off · infinite fuel|energy|shield on|off\n" + \
 				"empires · relation A B [VALUE] · owner SYSTEM EMPIRE · innovation EMPIRE on|off · days N · save\n" + \
 				"get PATH · set PATH JSON · пути: world, adventure, economy, politics, quest, sector/ID, crew/ID, ship, body, power, shield"
+		"god":
+			if args.size() != 2 or args[1] not in ["on", "off"]:
+				return "god on|off"
+			voyage.debug_ship_mode("god", args[1] == "on")
+			return "Неуязвимость · %s" % ("вкл" if voyage.debug_invulnerable else "выкл")
+		"infinite":
+			var labels := {"fuel": "Бесконечное топливо", "energy": "Бесконечная энергия", "shield": "Бесконечный щит"}
+			if args.size() != 3 or not labels.has(args[1]) or args[2] not in ["on", "off"]:
+				return "infinite fuel|energy|shield on|off"
+			voyage.debug_ship_mode(args[1], args[2] == "on")
+			return "%s · %s" % [labels[args[1]], "вкл" if args[2] == "on" else "выкл"]
 		"weapons":
 			var rows := PackedStringArray()
 			for index in Voyage.TEST_WEAPONS.size():

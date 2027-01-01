@@ -166,6 +166,8 @@ var _laser_spent := false
 var _rail_charge := 0.0
 var _released_charge := 0.0
 var debug_dirty := false
+var debug_invulnerable := false
+var debug_unlimited_fuel := false
 var weapon_cooldown := 0.0
 var flash_remaining := 0.0
 var relic_flash := 0.0
@@ -261,6 +263,11 @@ func configure(ship_deck: DeckSimulation) -> void:
 
 func reset() -> void:
 	debug_dirty = false
+	debug_invulnerable = false
+	debug_unlimited_fuel = false
+	deck.power.unlimited = false
+	body.shield.unlimited = false
+	body.shield.damage_enabled = true
 	_rail_charge = 0.0
 	_clear_jump()
 	_clear_allies()
@@ -377,7 +384,7 @@ func set_test_physics(mass: float, thrust: float) -> void:
 func set_test_damage(player: bool, hostiles: bool) -> void:
 	player_damage = player
 	enemy_damage = hostiles
-	deck.damage_enabled = not in_arena or player
+	deck.damage_enabled = (not in_arena or player) and not debug_invulnerable
 	for hostile in enemies:
 		hostile.deck.damage_enabled = not in_arena or hostiles
 	for drone in drones:
@@ -592,6 +599,14 @@ func fuel_capacity() -> int:
 	return ADVENTURE_FUEL if adventure != null else FULL_FUEL
 
 
+func can_afford_fuel(cost: int) -> bool:
+	return debug_unlimited_fuel or fuel >= cost
+
+
+func fuel_status() -> String:
+	return "∞" if debug_unlimited_fuel else "%d / %d" % [fuel, fuel_capacity()]
+
+
 func station_position() -> Vector2:
 	return system_data(current_system).position
 
@@ -630,7 +645,7 @@ func request_jump(destination: int, route: PackedInt32Array) -> bool:
 		return false
 	if not jump_blocker(route[0]).is_empty():
 		return false
-	if galaxy != null and galaxy.itinerary_cost(current_system, route) > fuel:
+	if galaxy != null and not can_afford_fuel(galaxy.itinerary_cost(current_system, route)):
 		return false
 	jump_route = route.duplicate()
 	transit_duration = clampf(1.6 - float(route.size()) * 0.12, 0.28, 1.45)
@@ -734,7 +749,7 @@ func jump_blocker(destination: int) -> String:
 			and not station_defense.burned and not station_defense.surrendered \
 			and station_defense.emp_time <= 0.0 and distance_to_station() <= Defense.SUPPRESS_RANGE:
 		return "Станция подавляет гиперпрыжок. Выйдите из зоны обороны."
-	if fuel < cost:
+	if not can_afford_fuel(cost):
 		return "Недостаточно топлива."
 	return ""
 
@@ -742,7 +757,8 @@ func jump_blocker(destination: int) -> String:
 func jump(destination: int) -> bool:
 	if not jump_blocker(destination).is_empty():
 		return false
-	fuel -= route_cost(destination)
+	if not debug_unlimited_fuel:
+		fuel -= route_cost(destination)
 	_store_station_defense()
 	_store_allies()
 	_store_traffic()
@@ -1186,7 +1202,8 @@ func _fire_relic(relic: int) -> bool:
 				hit.strike(Relics.RIFT_DAMAGE, 0.85, 45.0, -Vector2.from_angle(heading))
 	else:
 		for target in targets:
-			if target.body == body or target.disabled() or not Relics.cone_contains(relic_origin, heading, target.body.position, relic):
+			if target.body == body or target.disabled() or not target.damage_enabled() \
+					or not Relics.cone_contains(relic_origin, heading, target.body.position, relic):
 				continue
 			relic_impacts.append(target.body.position)
 			if relic == Relics.Relic.CORVUS:
@@ -2747,7 +2764,11 @@ func remove_derelict_weapon(operator: DeckSimulation.CrewMember) -> String:
 		return ""
 	if operator.specialty == DeckSimulation.ENGINEER or randf() < 0.5:
 		galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DELIVER_WEAPON
+		galaxy.assign_derelict_lab(current_system)
 		notice = Galaxy.CloakedDerelict.SECURED
+		if galaxy.derelict.lab >= 0:
+			var lab := system_data(galaxy.derelict.lab)
+			notice += " Лаборатория: %s · %s." % [lab.name, lab.station]
 	else:
 		deck.lose_away_team(away_team)
 		galaxy.derelict.stage = Galaxy.CloakedDerelict.Stage.DETONATED
@@ -3474,6 +3495,23 @@ func debug_save() -> Error:
 	if result == OK:
 		debug_dirty = false
 	return result
+
+
+func debug_ship_mode(mode: String, enabled: bool) -> void:
+	match mode:
+		"god":
+			debug_invulnerable = enabled
+			body.shield.damage_enabled = not enabled
+			set_test_damage(player_damage, enemy_damage)
+		"fuel":
+			debug_unlimited_fuel = enabled
+		"energy":
+			deck.power.unlimited = enabled
+		"shield":
+			body.shield.unlimited = enabled
+			var efficiency := _shield_efficiency()
+			body.shield.advance(0.0, efficiency > 0.0, efficiency)
+	changed.emit()
 
 
 func debug_refit(module: String, level: int) -> bool:
